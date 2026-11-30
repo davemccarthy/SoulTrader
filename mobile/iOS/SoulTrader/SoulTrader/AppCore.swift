@@ -181,6 +181,35 @@ struct StockInfo: Decodable {
     let price: String?
 }
 
+struct SellInstructionItem: Decodable {
+    let instruction: String
+    /// Human label from API `description` (avoid property name `description`).
+    let label: String?
+    let value: Double?
+    let value2: Double?
+    let status: String?
+    let stopPrice: Double?
+    let targetPrice: Double?
+    let multiplier: Double?
+    let minExitPct: Double?
+    let pctFromPeak: Double?
+    let daysHeld: Int?
+    let maxDays: Int?
+    let currentTrend: Double?
+
+    private enum CodingKeys: String, CodingKey {
+        case instruction, value, value2, status, multiplier
+        case label = "description"
+        case stopPrice = "stop_price"
+        case targetPrice = "target_price"
+        case minExitPct = "min_exit_pct"
+        case pctFromPeak = "pct_from_peak"
+        case daysHeld = "days_held"
+        case maxDays = "max_days"
+        case currentTrend = "current_trend"
+    }
+}
+
 struct HoldingResponse: Decodable, Identifiable {
     let id: Int
     let stockId: Int
@@ -194,6 +223,7 @@ struct HoldingResponse: Decodable, Identifiable {
     let discoveryComment: String?
     let discoveryExplanation: String?
     let discoveryMeta: DiscoveryMetaPayload?
+    let sellInstructions: [SellInstructionItem]
 
     private enum CodingKeys: String, CodingKey {
         case id
@@ -207,6 +237,7 @@ struct HoldingResponse: Decodable, Identifiable {
         case discoveryComment = "discovery_comment"
         case discoveryExplanation = "discovery_explanation"
         case discoveryMeta = "discovery_meta"
+        case sellInstructions = "sell_instructions"
     }
 
     init(from decoder: Decoder) throws {
@@ -222,6 +253,7 @@ struct HoldingResponse: Decodable, Identifiable {
         discoveryComment = try c.decodeIfPresent(String.self, forKey: .discoveryComment)
         discoveryExplanation = try c.decodeIfPresent(String.self, forKey: .discoveryExplanation)
         discoveryMeta = try c.decodeIfPresent(DiscoveryMetaPayload.self, forKey: .discoveryMeta)
+        sellInstructions = try c.decodeIfPresent([SellInstructionItem].self, forKey: .sellInstructions) ?? []
     }
 
     /// List title: company, with `(N)` when multiple buy tranches.
@@ -236,16 +268,19 @@ struct HoldingResponse: Decodable, Identifiable {
 struct HoldingHealthHistoryResponse: Decodable {
     let healthHistory: [HealthHistoryRecord]
     let scoring: DiscoveryScoring?
+    let sellInstructions: [SellInstructionItem]
 
     private enum CodingKeys: String, CodingKey {
         case healthHistory = "health_history"
         case scoring
+        case sellInstructions = "sell_instructions"
     }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         healthHistory = try c.decodeIfPresent([HealthHistoryRecord].self, forKey: .healthHistory) ?? []
         scoring = try c.decodeIfPresent(DiscoveryScoring.self, forKey: .scoring)
+        sellInstructions = try c.decodeIfPresent([SellInstructionItem].self, forKey: .sellInstructions) ?? []
     }
 }
 
@@ -1447,18 +1482,23 @@ final class AuthViewModel: ObservableObject {
         }
     }
 
-    func loadHoldingHealthHistory(stockId: Int) async -> (history: [HealthHistoryRecord], scoring: DiscoveryScoring?) {
+    func loadHoldingHealthHistory(stockId: Int) async -> (
+        history: [HealthHistoryRecord],
+        scoring: DiscoveryScoring?,
+        sellInstructions: [SellInstructionItem]
+    ) {
         guard let access = tokenStore.getAccessToken(),
-              let fundId = selectedFundId else { return ([], nil) }
+              let fundId = selectedFundId else { return ([], nil, []) }
         do {
             let response = try await apiClient.fetchHoldingHealthHistory(
                 accessToken: access,
                 fundId: fundId,
                 stockId: stockId
             )
-            return (response.healthHistory, response.scoring)
+            return (response.healthHistory, response.scoring, response.sellInstructions)
         } catch {
-            return ([], nil)
+            print("loadHoldingHealthHistory failed: \(error)")
+            return ([], nil, [])
         }
     }
 

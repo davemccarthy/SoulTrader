@@ -337,6 +337,7 @@ struct HoldingDetailView: View {
     @State private var healthHistory: [HealthHistoryRecord] = []
     @State private var holdingScoring: DiscoveryScoring?
     @State private var holdingHeadlines: [String] = []
+    @State private var sellInstructions: [SellInstructionItem] = []
     @State private var sharePricePoints: [StockPriceChartPoint] = []
 
     var body: some View {
@@ -350,6 +351,9 @@ struct HoldingDetailView: View {
                 )
                 secondaryMetaCard
                 discoveryCard
+                if !sellInstructions.isEmpty {
+                    SellInstructionsCard(instructions: sellInstructions)
+                }
                 AssessmentAndHealthSectionView(
                     scoring: holdingScoring,
                     healthRecords: healthHistory,
@@ -365,12 +369,19 @@ struct HoldingDetailView: View {
         .navigationTitle("")
         .navigationBarBackButtonHidden(true)
         .task(id: holding.id) {
+            // Seed from holdings list payload when API included them.
+            if sellInstructions.isEmpty, !holding.sellInstructions.isEmpty {
+                sellInstructions = holding.sellInstructions
+            }
             async let panel = viewModel.loadHoldingHealthHistory(stockId: holding.stockId)
             async let headlines = viewModel.loadHoldingHeadlines(stockId: holding.stockId)
             async let prices = viewModel.fetchTradeSymbolPriceHistory(symbol: holding.stock.symbol)
             let loaded = await panel
             healthHistory = loaded.history
             holdingScoring = loaded.scoring
+            if !loaded.sellInstructions.isEmpty {
+                sellInstructions = loaded.sellInstructions
+            }
             holdingHeadlines = await headlines
             sharePricePoints = await prices
         }
@@ -551,5 +562,181 @@ struct HoldingDetailView: View {
     private func formatPercent(_ value: Double?) -> String {
         guard let value else { return "0.00%" }
         return String(format: "%@%.2f%%", value >= 0 ? "+" : "", value)
+    }
+}
+
+/// Compact sell-instruction list (web holding_history parity).
+struct SellInstructionsCard: View {
+    let instructions: [SellInstructionItem]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("SELL INSTRUCTIONS \(instructions.count)")
+                .appStyle(.cardTitle)
+
+            ForEach(Array(instructions.enumerated()), id: \.offset) { _, inst in
+                Text(SellInstructionFormatting.line(for: inst))
+                    .appStyle(.detailBodyMuted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .cardSurface()
+    }
+}
+
+enum SellInstructionFormatting {
+    static func line(for inst: SellInstructionItem) -> String {
+        let title: String
+        if let label = inst.label, !label.isEmpty {
+            title = label
+        } else {
+            title = inst.instruction
+        }
+        let (valueDisplay, extra) = detail(for: inst)
+        let triggered = inst.status == "active" ? " ⚠️ TRIGGERED" : ""
+        if valueDisplay.isEmpty {
+            return "\(title): —\(triggered)"
+        }
+        return "\(title): \(valueDisplay)\(extra)\(triggered)"
+    }
+
+    private static func detail(for inst: SellInstructionItem) -> (String, String) {
+        let v = inst.value
+        let v2 = inst.value2
+        switch inst.instruction {
+        case "STOP_PRICE":
+            guard let v else { return ("", "") }
+            return (currency(v), "")
+        case "STOP_LOSS", "STOP_PERCENTAGE":
+            let stopPx = inst.stopPrice ?? v
+            guard let stopPx else { return ("", "") }
+            var extra = ""
+            if let m = inst.multiplier { extra += String(format: " (%.2g× avg)", m) }
+            return (currency(stopPx), extra)
+        case "TARGET_PRICE":
+            guard let v else { return ("", "") }
+            return (currency(v), "")
+        case "TARGET_PERCENTAGE":
+            if let px = inst.targetPrice {
+                var extra = ""
+                if let m = inst.multiplier { extra += String(format: " (%.2g× avg)", m) }
+                return (currency(px), extra)
+            }
+            if let v { return (String(format: "%.2g× avg", v), "") }
+            return ("", "")
+        case "TARGET_INTRADAY":
+            guard let v else { return ("", "") }
+            var extra = ""
+            if let v2 {
+                extra = String(format: "; give back %.2f%% from intraday peak", v2 * 100)
+            }
+            return (String(format: "Arm at %.2g× avg", v), extra)
+        case "AFTER_DAYS":
+            guard let v else { return ("", "") }
+            var extra = ""
+            if let held = inst.daysHeld {
+                let remaining = max(0, Int(v) - held)
+                extra = " (\(held) days held, \(remaining) remaining)"
+            }
+            return ("\(Int(v)) days", extra)
+        case "DESCENDING_TREND":
+            guard let v else { return ("", "") }
+            var extra = ""
+            if let trend = inst.currentTrend {
+                let diff = trend - v
+                extra = String(
+                    format: " (Current trend: %.2f%%, %@%.2f%% from threshold)",
+                    trend,
+                    diff >= 0 ? "+" : "",
+                    diff
+                )
+            }
+            return (String(format: "%.2f%%", v), extra)
+        case "TARGET_DIMINISHING", "PERCENTAGE_DIMINISHING":
+            guard let v else { return ("", "") }
+            var extra = ""
+            if let maxDays = inst.maxDays { extra = " (diminishes over \(maxDays) days)" }
+            return (currency(v), extra)
+        case "STOP_AUGMENTING", "PERCENTAGE_AUGMENTING":
+            guard let v else { return ("", "") }
+            var extra = ""
+            if let maxDays = inst.maxDays { extra = " (augments over \(maxDays) days)" }
+            return (currency(v), extra)
+        case "PROFIT_TARGET":
+            guard let v else { return ("", "") }
+            return (String(format: "%.0f%% profit on average spend", v * 100), "")
+        case "PROFIT_CASH":
+            guard let v else { return ("", "") }
+            return ("Sell if unrealized P&L ≥ \(currency(v))", "")
+        case "TOPUP":
+            guard let v else { return ("", "") }
+            let bandPct = (v2 ?? 0.02) * 100
+            return (
+                String(format: "Top up to %.2f%% of fund", v * 100),
+                String(format: " when %.1f%% under target", bandPct)
+            )
+        case "PERCENTAGE_REBUY":
+            guard let v else { return ("", "") }
+            var extra = ""
+            if let v2 {
+                extra = v2 > 0
+                    ? String(format: " (max %.0f tranches)", v2)
+                    : " (unlimited, cash only)"
+            }
+            return (String(format: "Add one tranche if price drops %.1f%% below avg", v * 100), extra)
+        case "PERCENTAGE_DOUBLE":
+            guard let v else { return ("", "") }
+            var extra = ""
+            if let v2 {
+                extra = v2 > 0
+                    ? String(format: " (max %.0f tranches)", v2)
+                    : " (unlimited doubles, cash only)"
+            }
+            return (String(format: "Double shares if price drops %.1f%% below avg", v * 100), extra)
+        case "PROFIT_FLAT":
+            guard let v, let v2 else { return ("", "") }
+            return (
+                String(format: "Sell if price range within %.0f%% over %.0f days (when in profit)", v * 100, v2),
+                ""
+            )
+        case "PEAKED":
+            guard let v else { return ("", "") }
+            var valueDisplay = String(format: "%.0f%% giveback", v)
+            if let minExit = inst.minExitPct {
+                valueDisplay += String(format: " (min exit +%.0f%%)", minExit)
+            }
+            var extra = ""
+            if let pct = inst.pctFromPeak {
+                extra = String(format: " (%@%.1f%% from peak)", pct >= 0 ? "+" : "", pct)
+            }
+            return (valueDisplay, extra)
+        case "END_DAY":
+            guard let v else { return ("", "") }
+            let extra: String
+            if let v2 {
+                extra = String(format: " from %.0fm before close", v2)
+            } else {
+                extra = " at end of session"
+            }
+            return (String(format: "Flatten if ≥ %.2g× avg", v), extra)
+        case "END_WEEK":
+            guard let v else { return ("", "") }
+            var extra = ""
+            if let v2, v2 > 0 {
+                extra = String(format: " (min %.0f days held)", v2)
+            }
+            return (String(format: "Flatten if ≥ %.2g× avg at week end", v), extra)
+        case "NOT_TRENDING":
+            return ("Sell if volume no longer trending", "")
+        default:
+            var parts: [String] = []
+            if let v { parts.append(String(v)) }
+            if let v2 { parts.append("value2=\(v2)") }
+            return (parts.isEmpty ? "—" : parts.joined(separator: ", "), "")
+        }
+    }
+
+    private static func currency(_ value: Double) -> String {
+        Theme.formatCurrency(Decimal(value))
     }
 }

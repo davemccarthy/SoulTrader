@@ -27,7 +27,7 @@ from django.shortcuts import get_object_or_404
 from core.discovery_display import discovery_excerpt, discovery_meta_api
 from core.discovery_scoring import discovery_scoring_context
 from core.health_display import health_record_payload
-from core.models import Advisor, Discovery, Holding, Profile, PushDevice, Snapshot, Trade
+from core.models import Advisor, Discovery, Holding, Profile, PushDevice, SellInstruction, Snapshot, Trade
 from core.portfolio_metrics import get_portfolio_dashboard_data
 from core.services.financial.yahoo import latest_headlines
 
@@ -139,6 +139,7 @@ def get_holdings(request):
             item['discovery_comment'] = None
             item['discovery_explanation'] = ""
             item['discovery_meta'] = None
+        item['sell_instructions'] = _sell_instructions_payload(discovery)
 
     return Response(payload)
 
@@ -182,13 +183,41 @@ def get_holding_health_history(request, stock_id: int):
 
         health_history.append(_health_record_payload(health))
 
-    # Position provenance discovery (web holding_history parity): v2 assessment scoring.
-    scoring = discovery_scoring_context(holding.discovery, for_api=True)
+    # Position provenance discovery (web holding_history parity).
+    trades_for_position = list(
+        Trade.objects
+        .filter(fund_id=fund_id, stock_id=stock_id)
+        .select_related('discovery')
+        .order_by('created', 'id')[:40]
+    )
+    from core.views import _position_discovery
+    discovery = _position_discovery(holding, trades_for_position)
+    scoring = discovery_scoring_context(discovery, for_api=True)
+
+    # Open-position exit pack (web holding_history sell_instructions).
+    sell_instructions = _sell_instructions_payload(discovery)
 
     return Response({
         'health_history': health_history,
         'scoring': scoring,
+        'sell_instructions': sell_instructions,
     })
+
+
+def _sell_instructions_payload(discovery) -> list[dict]:
+    """Basic SI rows for mobile (instruction / description / value / value2)."""
+    if discovery is None:
+        return []
+    choices = dict(SellInstruction.choices)
+    rows = []
+    for instruction in SellInstruction.objects.filter(discovery=discovery).order_by('id'):
+        rows.append({
+            'instruction': instruction.instruction,
+            'description': choices.get(instruction.instruction, instruction.instruction),
+            'value': float(instruction.value1) if instruction.value1 is not None else None,
+            'value2': float(instruction.value2) if instruction.value2 is not None else None,
+        })
+    return rows
 
 
 @api_view(['GET'])
