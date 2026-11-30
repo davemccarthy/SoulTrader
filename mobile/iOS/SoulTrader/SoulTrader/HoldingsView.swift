@@ -232,11 +232,11 @@ struct HoldingsView: View {
     }
 
     private func pricePnlPair(holding: HoldingResponse) -> some View {
-        let priceDecimal = decimal(from: holding.stock.price)
+        let currentDecimal = decimal(from: holding.stock.price)
         let avgDecimal = decimal(from: holding.averagePrice)
-        let pnlPercent = computePnlPercent(price: priceDecimal, average: avgDecimal)
+        let pnlPercent = computePnlPercent(price: currentDecimal, average: avgDecimal)
         return VStack(alignment: .trailing, spacing: Theme.metricSpacing) {
-            Text(formatCurrency(priceDecimal))
+            Text(formatCurrency(avgDecimal))
                 .appStyle(.metricValue)
                 .lineLimit(1)
 
