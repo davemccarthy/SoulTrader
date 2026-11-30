@@ -131,23 +131,24 @@ struct TradesView: View {
 
     private func rightAmountActionPair(trade: TradeResponse) -> some View {
         let priceDecimal = decimal(from: trade.price) ?? 0
-        let total = Decimal(trade.shares) * priceDecimal
         let isBuy = trade.action.uppercased() == "BUY"
         let sellPct = sellPnlPercent(for: trade)
-        let totalColor: Color = {
+        let topColor: Color = {
             guard !isBuy else { return Theme.valuePrimary }
             if let sellPct { return Theme.signedColor(for: sellPct) }
             guard let cost = decimal(from: trade.cost), cost != 0 else { return Theme.valuePrimary }
             return Theme.signedColor(for: priceDecimal - cost)
         }()
+        // Buys: fill price (notional is ~uniform). Sells: P&L% when known, else proceeds.
         let topValue: String = {
+            if isBuy { return formatCurrency(priceDecimal) }
             if let sellPct { return formatSignedPercent(sellPct) }
-            return formatCurrency(total)
+            return formatCurrency(Decimal(trade.shares) * priceDecimal)
         }()
 
         return VStack(alignment: .trailing, spacing: Theme.metricSpacing) {
             Text(topValue)
-                .appStyle(.metricValue, color: totalColor)
+                .appStyle(.metricValue, color: topColor)
                 .lineLimit(1)
 
             Text(trade.actionDisplayLabel)
