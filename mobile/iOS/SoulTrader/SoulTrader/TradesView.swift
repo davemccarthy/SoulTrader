@@ -115,13 +115,22 @@ struct TradesView: View {
 
     private func middleCompanySharesPair(trade: TradeResponse) -> some View {
         let datePrefix = tradeDatePrefix(from: trade.created)
+        let priceDecimal = decimal(from: trade.price) ?? 0
+        let isBuy = trade.action.uppercased() == "BUY"
+        // Buys: notional (fill price is on the far right). Sells: keep shares @ price.
+        let subtitleDetail: String = {
+            if isBuy {
+                return formatCurrency(Decimal(trade.shares) * priceDecimal)
+            }
+            return "\(trade.shares) @ \(formatCurrency(priceDecimal))"
+        }()
         return VStack(alignment: .leading, spacing: 3) {
             Text(trade.stock.company ?? trade.stock.symbol)
                 .appStyle(.listHeadline)
                 .lineLimit(1)
                 .truncationMode(.tail)
 
-            Text("\(datePrefix) - \(trade.shares) @ \(formatCurrency(decimal(from: trade.price)))")
+            Text("\(datePrefix) - \(subtitleDetail)")
                 .appStyle(.inlineMetricValue)
                 .lineLimit(1)
                 .truncationMode(.tail)
