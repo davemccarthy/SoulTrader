@@ -1431,7 +1431,11 @@ final class AuthViewModel: ObservableObject {
             }
 
             if let fundId = selectedFundId,
-               let history = try? await apiClient.fetchDashboardHistory(accessToken: access, fundId: fundId) {
+               let history = try? await apiClient.fetchDashboardHistory(
+                accessToken: access,
+                fundId: fundId,
+                days: 180
+               ) {
                 selectedFundHistory = mapHistoryPoints(history.points)
             } else {
                 selectedFundHistory = []
@@ -1563,11 +1567,15 @@ final class AuthViewModel: ObservableObject {
 
     func clearSelectedFund() { selectedFundId = nil }
 
-    /// Daily closes for trade detail chart (web `holding_history` parity).
+    /// Daily closes for trade/holding detail charts (6mo fetch; UI filters 2M/6M).
     func fetchTradeSymbolPriceHistory(symbol: String) async -> [StockPriceChartPoint] {
         guard let access = tokenStore.getAccessToken() else { return [] }
         do {
-            let response = try await apiClient.fetchStockPriceHistory(accessToken: access, symbol: symbol)
+            let response = try await apiClient.fetchStockPriceHistory(
+                accessToken: access,
+                symbol: symbol,
+                period: "6mo"
+            )
             return mapStockPriceHistoryPoints(response.points)
         } catch {
             return []
@@ -1838,13 +1846,101 @@ struct GlobalSummaryCard: View {
 
 }
 
+/// Shared date-domain / X-axis labeling for fund wealth and stock price Charts.
+enum ChartTimeline {
+    /// Visible windows for tap-to-cycle charts (X-axis shows the span).
+    enum Period: CaseIterable {
+        case twoMonths
+        case sixMonths
+
+        var lookbackDays: Int {
+            switch self {
+            case .twoMonths: return 60
+            case .sixMonths: return 180
+            }
+        }
+
+        var next: Period {
+            self == .twoMonths ? .sixMonths : .twoMonths
+        }
+    }
+
+    /// Tight X domain on `dates`; optionally expand to include `extra`.
+    static func domain(dates: [Date], extra: Date? = nil) -> ClosedRange<Date> {
+        guard let first = dates.min(), let last = dates.max() else {
+            let n = Date()
+            return n...n
+        }
+        var a = first
+        var b = last
+        if let extra {
+            if extra < a { a = extra }
+            if extra > b { b = extra }
+        }
+        if a >= b {
+            if let end = Calendar.current.date(byAdding: .second, value: 1, to: a) {
+                return a...end
+            }
+            return a...b
+        }
+        return a...b
+    }
+
+    static func spanDays(in domain: ClosedRange<Date>) -> Int {
+        Calendar.current.dateComponents([.day], from: domain.lowerBound, to: domain.upperBound).day ?? 0
+    }
+
+    /// Day stride so we get ~4–5 ticks across the visible range.
+    static func dayStride(spanDays: Int) -> Int {
+        let span = max(1, spanDays)
+        return max(1, min(120, span / 4))
+    }
+
+    static func formatAxisDate(_ date: Date, spanDays: Int) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = .current
+        if spanDays > 400 {
+            formatter.setLocalizedDateFormatFromTemplate("MMM yy")
+        } else {
+            formatter.setLocalizedDateFormatFromTemplate("MMM d")
+        }
+        return formatter.string(from: date)
+    }
+
+    /// Keep points on/after `anchor - lookbackDays` (anchor = latest point, else now).
+    static func filterDates<T>(_ items: [T], date: (T) -> Date, period: Period) -> [T] {
+        let anchor = items.map(date).max() ?? Date()
+        guard let start = Calendar.current.date(byAdding: .day, value: -period.lookbackDays, to: anchor) else {
+            return items
+        }
+        return items.filter { date($0) >= start }
+    }
+}
+
 struct WealthChartCard: View {
     let points: [WealthChartPoint]
+    @State private var period: ChartTimeline.Period = .twoMonths
+
+    private var visiblePoints: [WealthChartPoint] {
+        ChartTimeline.filterDates(points, date: \.date, period: period)
+    }
+
+    private var xDomain: ClosedRange<Date> {
+        ChartTimeline.domain(dates: visiblePoints.map(\.date))
+    }
+
+    private var xSpanDays: Int {
+        ChartTimeline.spanDays(in: xDomain)
+    }
+
+    private var xAxisDayStride: Int {
+        ChartTimeline.dayStride(spanDays: xSpanDays)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            if points.count >= 2 {
-                Chart(points) { point in
+            if visiblePoints.count >= 2 {
+                Chart(visiblePoints) { point in
                     AreaMark(
                         x: .value("Date", point.date),
                         y: .value("Wealth", point.wealth)
@@ -1865,8 +1961,23 @@ struct WealthChartCard: View {
                     .foregroundStyle(.green)
                     .lineStyle(StrokeStyle(lineWidth: 2))
                 }
+                .chartXScale(domain: xDomain)
                 .chartYScale(domain: yScale.lower...yScale.upper)
-                .chartXAxis(.hidden)
+                .chartXAxis {
+                    AxisMarks(values: .stride(by: .day, count: xAxisDayStride, calendar: .current)) { value in
+                        AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5))
+                            .foregroundStyle(Color.white.opacity(0.12))
+                        AxisValueLabel(centered: true) {
+                            if let date = value.as(Date.self) {
+                                Text(ChartTimeline.formatAxisDate(date, spanDays: xSpanDays))
+                                    .font(.caption2)
+                                    .foregroundStyle(Theme.secondaryText)
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.65)
+                            }
+                        }
+                    }
+                }
                 .chartYAxis {
                     AxisMarks(position: .leading, values: .stride(by: yScale.step)) { value in
                         AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5))
@@ -1883,8 +1994,21 @@ struct WealthChartCard: View {
                 .chartPlotStyle { plot in
                     plot.clipShape(Rectangle())
                 }
-                .frame(maxWidth: .infinity, minHeight: 120, maxHeight: 120, alignment: .center)
+                .frame(maxWidth: .infinity, minHeight: 132, maxHeight: 148, alignment: .center)
                 .clipped()
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    period = period.next
+                }
+                .accessibilityHint("Tap to switch between 2 months and 6 months")
+            } else if points.count >= 2 {
+                // Full series exists but selected window is too thin (e.g. brand-new fund).
+                Text("Not enough snapshots in this window. Tap to try another.")
+                    .font(.caption)
+                    .foregroundStyle(Theme.secondaryText)
+                    .frame(maxWidth: .infinity, minHeight: 80, alignment: .center)
+                    .contentShape(Rectangle())
+                    .onTapGesture { period = period.next }
             } else {
                 Text("No snapshot history yet.")
                     .font(.caption)
@@ -1899,7 +2023,7 @@ struct WealthChartCard: View {
     }
 
     private var yScale: (lower: Double, upper: Double, step: Double) {
-        let values = points.map(\.wealth)
+        let values = visiblePoints.map(\.wealth)
         guard let minValue = values.min(), let maxValue = values.max() else {
             return (0, 5_000, 5_000)
         }
@@ -1942,6 +2066,11 @@ struct MarketGraphCard: View {
     /// Execution time (full timestamp); X is drawn at start of that local calendar day to match daily bars.
     let tradeAt: Date?
     let tradePrice: Double?
+    @State private var period: ChartTimeline.Period = .twoMonths
+
+    private var visiblePoints: [StockPriceChartPoint] {
+        ChartTimeline.filterDates(points, date: \.date, period: period)
+    }
 
     /// Align marker with the daily close series (exchange-local day).
     private var tradeMarkerX: Date? {
@@ -1949,11 +2078,23 @@ struct MarketGraphCard: View {
         return Calendar.current.startOfDay(for: t)
     }
 
+    private var xDomain: ClosedRange<Date> {
+        ChartTimeline.domain(dates: visiblePoints.map(\.date), extra: tradeMarkerX)
+    }
+
+    private var xSpanDays: Int {
+        ChartTimeline.spanDays(in: xDomain)
+    }
+
+    private var xAxisDayStride: Int {
+        ChartTimeline.dayStride(spanDays: xSpanDays)
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            if points.count >= 2 {
+            if visiblePoints.count >= 2 {
                 Chart {
-                    ForEach(points) { point in
+                    ForEach(visiblePoints) { point in
                         AreaMark(
                             x: .value("Date", point.date),
                             y: .value("Close", point.close)
@@ -1999,7 +2140,7 @@ struct MarketGraphCard: View {
                             .foregroundStyle(Color.white.opacity(0.12))
                         AxisValueLabel(centered: true) {
                             if let date = value.as(Date.self) {
-                                Text(formatXAxisDate(date))
+                                Text(ChartTimeline.formatAxisDate(date, spanDays: xSpanDays))
                                     .font(.caption2)
                                     .foregroundStyle(Theme.secondaryText)
                                     .lineLimit(1)
@@ -2028,6 +2169,18 @@ struct MarketGraphCard: View {
                 }
                 .frame(maxWidth: .infinity, minHeight: 132, maxHeight: 148, alignment: .center)
                 .clipped()
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    period = period.next
+                }
+                .accessibilityHint("Tap to switch between 2 months and 6 months")
+            } else if points.count >= 2 {
+                Text("Not enough price history in this window. Tap to try another.")
+                    .font(.caption)
+                    .foregroundStyle(Theme.secondaryText)
+                    .frame(maxWidth: .infinity, minHeight: 80, alignment: .center)
+                    .contentShape(Rectangle())
+                    .onTapGesture { period = period.next }
             } else {
                 Text("No price history yet.")
                     .font(.caption)
@@ -2054,50 +2207,6 @@ struct MarketGraphCard: View {
         return df.string(from: day)
     }
 
-    /// Tight X domain on data; expands if the trade falls outside the history window.
-    private var xDomain: ClosedRange<Date> {
-        guard let first = points.map(\.date).min(), let last = points.map(\.date).max() else {
-            let n = Date()
-            return n...n
-        }
-        var a = first
-        var b = last
-        if let tx = tradeMarkerX {
-            if tx < a { a = tx }
-            if tx > b { b = tx }
-        }
-        if a >= b {
-            if let end = Calendar.current.date(byAdding: .second, value: 1, to: a) {
-                return a...end
-            }
-            return a...b
-        }
-        return a...b
-    }
-
-    /// Day stride so we get ~4–5 ticks across the visible range (no `AxisMarkValues.explicit` on older Charts).
-    private var xAxisDayStride: Int {
-        let span = max(1, xSpanDays)
-        return max(1, min(120, span / 4))
-    }
-
-    private var xSpanDays: Int {
-        let first = xDomain.lowerBound
-        let last = xDomain.upperBound
-        return Calendar.current.dateComponents([.day], from: first, to: last).day ?? 0
-    }
-
-    private func formatXAxisDate(_ date: Date) -> String {
-        let formatter = DateFormatter()
-        formatter.locale = .current
-        if xSpanDays > 400 {
-            formatter.setLocalizedDateFormatFromTemplate("MMM yy")
-        } else {
-            formatter.setLocalizedDateFormatFromTemplate("MMM d")
-        }
-        return formatter.string(from: date)
-    }
-
     /// Short labels so a capped tick count (~4) stays readable on a narrow Y axis.
     private func formatPriceAxis(_ value: Double) -> String {
         let v = abs(value)
@@ -2117,7 +2226,7 @@ struct MarketGraphCard: View {
     }
 
     private var yDomain: ClosedRange<Double> {
-        var values = points.map(\.close)
+        var values = visiblePoints.map(\.close)
         if let p = tradePrice {
             values.append(p)
         }
