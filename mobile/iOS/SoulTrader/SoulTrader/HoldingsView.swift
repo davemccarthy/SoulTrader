@@ -351,15 +351,15 @@ struct HoldingDetailView: View {
                 )
                 secondaryMetaCard
                 discoveryCard
-                if !sellInstructions.isEmpty {
-                    SellInstructionsCard(instructions: sellInstructions)
-                }
                 AssessmentAndHealthSectionView(
                     scoring: holdingScoring,
                     healthRecords: healthHistory,
                     headlines: holdingHeadlines,
                     emptyMessage: "No health checks recorded yet."
                 )
+                if !sellInstructions.isEmpty {
+                    SellInstructionsCard(instructions: sellInstructions)
+                }
             }
             .padding(.horizontal, 6)
             .padding(.top, 6)
@@ -565,19 +565,27 @@ struct HoldingDetailView: View {
     }
 }
 
-/// Compact sell-instruction list (web holding_history parity).
+/// Compact sell-instruction list (styled like `HoldingHeadlinesCard`).
 struct SellInstructionsCard: View {
     let instructions: [SellInstructionItem]
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("SELL INSTRUCTIONS \(instructions.count)")
+            Text("Sell instructions (\(instructions.count))")
                 .appStyle(.cardTitle)
 
-            ForEach(Array(instructions.enumerated()), id: \.offset) { _, inst in
-                Text(SellInstructionFormatting.line(for: inst))
-                    .appStyle(.detailBodyMuted)
-                    .fixedSize(horizontal: false, vertical: true)
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach(Array(instructions.enumerated()), id: \.offset) { _, inst in
+                    HStack(alignment: .top, spacing: 8) {
+                        Text("•")
+                            .appStyle(.bodyExplanation)
+                            .foregroundStyle(Theme.secondaryText)
+                            .fixedSize(horizontal: true, vertical: false)
+                        Text(SellInstructionFormatting.line(for: inst))
+                            .detailBody()
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
             }
         }
         .cardSurface()
