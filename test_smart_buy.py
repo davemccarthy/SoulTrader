@@ -97,6 +97,79 @@ def test_price_band_blocks_above_max():
     )
 
 
+def test_noise_range_under_max_fills_when_not_falling():
+    # ~5c coil under max-price (NFLX-style) — should not require perfect uptick.
+    prices = [59.87, 59.90, 59.91, 59.89, 59.90, 59.91, 59.90, 59.905]
+    d = evaluate_smart_buy(prices, elapsed_s=30, max_price=Decimal("60"))
+    assert d.ready
+    assert d.mode == "band"
+    assert d.buy
+    assert "noise range under max-price" in d.reason
+
+
+def test_start_blocks_fill_at_or_above_quote():
+    # Same tape that would be cheap+uptick, but the print is the start quote.
+    prices = [100, 95, 90, 88, 87, 88, 89, 90, 91]
+    blocked = evaluate_smart_buy(prices, elapsed_s=0, start_price=Decimal("91"))
+    assert blocked.ready and not blocked.buy
+    assert blocked.mode == "dip"
+    assert "at/above start" in blocked.reason
+    above = evaluate_smart_buy(prices, elapsed_s=0, start_price=Decimal("90"))
+    assert not above.buy
+    assert above.mode == "dip"
+
+
+def test_under_start_buys_uptick_even_when_extended():
+    # Grind that the range router calls a dip. Still under the launch quote
+    # and the last votes are up, so this is the fill.
+    prices = [90, 91, 92, 93, 94, 95, 96, 97, 98]
+    plain = evaluate_smart_buy(prices, elapsed_s=0)
+    gated = evaluate_smart_buy(prices, elapsed_s=0, start_price=Decimal("100"))
+    assert plain.mode == "dip" and not plain.buy
+    assert gated.ready and gated.buy
+    assert gated.mode == "uptick"
+    assert gated.reason == "under start+uptick"
+
+
+def test_under_start_waits_while_falling():
+    prices = [100, 99, 98, 97, 96, 95, 94, 93]
+    d = evaluate_smart_buy(prices, elapsed_s=0, start_price=Decimal("100"))
+    assert d.ready and not d.buy
+    assert d.mode == "uptick"
+    assert d.reason == "under start; wait uptick"
+
+
+def test_band_hold_does_not_fill_at_or_above_start():
+    prices = [59.87, 59.88, 59.89, 59.90, 59.91, 59.92, 59.93, 59.925]
+    held = evaluate_smart_buy(
+        prices,
+        elapsed_s=90,
+        max_price=Decimal("60"),
+        start_price=Decimal("59.90"),
+    )
+    assert held.ready and not held.buy
+    assert "at/above start" in held.reason
+    cheaper = evaluate_smart_buy(
+        prices,
+        elapsed_s=90,
+        max_price=Decimal("60"),
+        start_price=Decimal("60"),
+    )
+    assert cheaper.buy
+    assert cheaper.mode == "band"
+
+
+def test_under_max_held_fills_without_uptick():
+    # Extended inside a toy range but under max-price for 90s+ → fill.
+    prices = [59.87, 59.88, 59.89, 59.90, 59.91, 59.92, 59.93, 59.925]
+    early = evaluate_smart_buy(prices, elapsed_s=30, max_price=Decimal("60"))
+    held = evaluate_smart_buy(prices, elapsed_s=90, max_price=Decimal("60"))
+    assert early.ready
+    assert held.ready and held.buy
+    assert held.mode == "band"
+    assert held.reason == "under max-price; held"
+
+
 if __name__ == "__main__":
     test_improvement_positive_when_cheaper()
     test_dip_ceiling_urgency()
@@ -107,4 +180,10 @@ if __name__ == "__main__":
     test_urgency_relaxes_ceiling_into_mid()
     test_window_seed_and_push()
     test_price_band_blocks_above_max()
+    test_noise_range_under_max_fills_when_not_falling()
+    test_under_max_held_fills_without_uptick()
+    test_start_blocks_fill_at_or_above_quote()
+    test_under_start_buys_uptick_even_when_extended()
+    test_under_start_waits_while_falling()
+    test_band_hold_does_not_fill_at_or_above_start()
     print("ok")

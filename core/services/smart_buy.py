@@ -1,16 +1,19 @@
 """
 Smart-buy entry from a rolling lookback range (force_buy --smart-buy).
 
-B design: seed from recent bars (not only post-command noise), then:
-  - already cheap in the window (≤ mid) → wait for short-term uptick
-  - extended above mid → wait for a dip into the cheap side of the range
-Rolling high/mid/low move with the noise. Start quote is scorecard only
-(improvement % vs plan price).
+When a start quote is set (the price at launch), that quote is the fill
+ceiling: never buy at or above it. Under it, buy the short-term uptick
+even if the rolling window still calls the print extended. The range
+router remains the path when no start quote is passed.
+
+When --max-price is set and live is under it (and under the start quote),
+a noise-range coil or a ~90s hold under the band can fill without
+micro-uptick perfection.
 """
 from __future__ import annotations
 
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from decimal import Decimal
 from typing import Deque, Sequence
 
@@ -30,6 +33,11 @@ DEFAULT_SMART_BUY_TIMEOUT_S = 0.0  # 0 = run until buy or Ctrl+C
 # Urgency widens the dip entry ceiling over time (seconds elapsed in wait).
 URGENCY_LOWER_THIRD_S = 120.0
 URGENCY_MID_S = 300.0
+
+# Relative window span below this is noise (NFLX/BIDU coil under max-price).
+NOISE_REL_SPAN = Decimal("0.0025")  # 0.25%
+# If live stays under --max-price this long, fill without micro-uptick perfection.
+BAND_HOLD_FILL_S = 90.0
 
 
 @dataclass(frozen=True)
@@ -83,6 +91,21 @@ def range_position(current: Decimal | float, low: Decimal, high: Decimal) -> flo
     return float((cur - low) / span)
 
 
+def relative_span(low: Decimal, high: Decimal, ref: Decimal | float) -> Decimal:
+    """(high-low)/ref. Zero/negative ref → treat as wide (not noise)."""
+    base = _as_decimal(ref)
+    if base <= 0:
+        return Decimal("1")
+    return (high - low) / base
+
+
+def is_noise_range(low: Decimal, high: Decimal, ref: Decimal | float) -> bool:
+    span = high - low
+    if span <= 0:
+        return True
+    return relative_span(low, high, ref) < NOISE_REL_SPAN
+
+
 def dip_entry_ceiling(
     low: Decimal,
     high: Decimal,
@@ -108,6 +131,48 @@ def dip_entry_ceiling(
     return soft
 
 
+def _apply_start_gate(
+    decision: SmartBuyDecision,
+    *,
+    start_price: Decimal | float | None,
+    trend: TrendVote | None,
+) -> SmartBuyDecision:
+    """
+    Start quote is the fill ceiling.
+
+    At or above it, keep waiting. Under it, a bullish uptick buys even
+    when the rolling ceiling still says the print is extended. A band
+    fill that is already under the start quote is left alone.
+    """
+    if start_price is None or decision.current is None:
+        return decision
+    start = _as_decimal(start_price)
+    if start <= 0:
+        return decision
+    if decision.current >= start:
+        return replace(
+            decision,
+            buy=False,
+            mode="dip",
+            reason=f"at/above start {start}; wait under",
+        )
+    if decision.mode == "band" and decision.buy:
+        return decision
+    if trend is not None and trend.ready and trend.bullish:
+        return replace(
+            decision,
+            buy=True,
+            mode="uptick",
+            reason="under start+uptick",
+        )
+    return replace(
+        decision,
+        buy=False,
+        mode="uptick",
+        reason="under start; wait uptick",
+    )
+
+
 def evaluate_smart_buy(
     prices: Sequence[Decimal | float],
     *,
@@ -115,11 +180,17 @@ def evaluate_smart_buy(
     elapsed_s: float = 0.0,
     votes: int = DEFAULT_TREND_VOTES,
     min_samples: int = 6,
+    max_price: Decimal | float | None = None,
+    start_price: Decimal | float | None = None,
 ) -> SmartBuyDecision:
     """
     Decide whether to buy from the rolling lookback sample list.
 
     `current` defaults to the last price in `prices`.
+    When `start_price` is set, fills must be strictly under that quote.
+    When `max_price` is set and live is at/under it, a noise-range coil
+    or a sustained hold under the band can fill without micro-uptick perfection
+    (NFLX/BIDU lesson), still only when under the start quote.
     """
     clean = [_as_decimal(p) for p in prices if _as_decimal(p) > 0]
     if current is not None and _as_decimal(current) > 0:
@@ -161,11 +232,53 @@ def evaluate_smart_buy(
     pos = range_position(cur, low, high)
     ceiling = dip_entry_ceiling(low, high, elapsed_s=elapsed_s)
     trend = evaluate_trend(clean, votes=votes)
+    under_max = max_price is not None and cur <= _as_decimal(max_price)
+
+    def finish(decision: SmartBuyDecision) -> SmartBuyDecision:
+        return _apply_start_gate(decision, start_price=start_price, trend=trend)
+
+    # User already accepted this print via --max-price: don't dither forever.
+    if under_max and elapsed_s >= BAND_HOLD_FILL_S:
+        return finish(SmartBuyDecision(
+            ready=True,
+            buy=True,
+            mode="band",
+            reason="under max-price; held",
+            low=low,
+            high=high,
+            mid=mid,
+            current=cur,
+            entry_ceiling=ceiling,
+            position=pos,
+            trend=trend,
+        ))
+
+    if under_max and is_noise_range(low, high, cur):
+        # ~penny coil inside the band: fill unless clearly still falling.
+        falling = bool(trend.ready and trend.downs > trend.ups)
+        buy = bool(trend.ready and not falling)
+        return finish(SmartBuyDecision(
+            ready=True,
+            buy=buy,
+            mode="band",
+            reason=(
+                "noise range under max-price"
+                if buy
+                else "noise range; wait stabilize"
+            ),
+            low=low,
+            high=high,
+            mid=mid,
+            current=cur,
+            entry_ceiling=ceiling,
+            position=pos,
+            trend=trend,
+        ))
 
     # Flat tape: allow uptick path once trend is ready+bullish.
     if high <= low:
         buy = bool(trend.ready and trend.bullish)
-        return SmartBuyDecision(
+        return finish(SmartBuyDecision(
             ready=True,
             buy=buy,
             mode="uptick",
@@ -177,11 +290,11 @@ def evaluate_smart_buy(
             entry_ceiling=ceiling,
             position=pos,
             trend=trend,
-        )
+        ))
 
     # Still extended vs urgency ceiling → hunt a dip (no chase).
     if cur > ceiling:
-        return SmartBuyDecision(
+        return finish(SmartBuyDecision(
             ready=True,
             buy=False,
             mode="dip",
@@ -193,12 +306,12 @@ def evaluate_smart_buy(
             entry_ceiling=ceiling,
             position=pos,
             trend=trend,
-        )
+        ))
 
     # At/under ceiling (cheap vs urgency) → wait for uptick / stabilize.
     mode = "uptick"
     if trend.ready and trend.bullish:
-        return SmartBuyDecision(
+        return finish(SmartBuyDecision(
             ready=True,
             buy=True,
             mode=mode,
@@ -210,8 +323,8 @@ def evaluate_smart_buy(
             entry_ceiling=ceiling,
             position=pos,
             trend=trend,
-        )
-    return SmartBuyDecision(
+        ))
+    return finish(SmartBuyDecision(
         ready=True,
         buy=False,
         mode=mode,
@@ -223,7 +336,7 @@ def evaluate_smart_buy(
         entry_ceiling=ceiling,
         position=pos,
         trend=trend,
-    )
+    ))
 
 
 class SmartBuyWindow:
@@ -242,26 +355,51 @@ class SmartBuyWindow:
         self._prices: Deque[Decimal] = deque(maxlen=self.max_samples)
         self.started_monotonic: float | None = None
 
-    def seed(self, prices: Sequence[Decimal | float]) -> SmartBuyDecision:
+    def seed(
+        self,
+        prices: Sequence[Decimal | float],
+        *,
+        max_price: Decimal | float | None = None,
+        start_price: Decimal | float | None = None,
+    ) -> SmartBuyDecision:
         self._prices.clear()
         for p in prices:
             px = _as_decimal(p)
             if px > 0:
                 self._prices.append(px)
-        return self.decide(elapsed_s=0.0)
+        return self.decide(
+            elapsed_s=0.0, max_price=max_price, start_price=start_price
+        )
 
-    def push(self, price: Decimal | float, *, elapsed_s: float) -> SmartBuyDecision:
+    def push(
+        self,
+        price: Decimal | float,
+        *,
+        elapsed_s: float,
+        max_price: Decimal | float | None = None,
+        start_price: Decimal | float | None = None,
+    ) -> SmartBuyDecision:
         px = _as_decimal(price)
         if px > 0:
             self._prices.append(px)
-        return self.decide(elapsed_s=elapsed_s)
+        return self.decide(
+            elapsed_s=elapsed_s, max_price=max_price, start_price=start_price
+        )
 
-    def decide(self, *, elapsed_s: float) -> SmartBuyDecision:
+    def decide(
+        self,
+        *,
+        elapsed_s: float,
+        max_price: Decimal | float | None = None,
+        start_price: Decimal | float | None = None,
+    ) -> SmartBuyDecision:
         return evaluate_smart_buy(
             list(self._prices),
             elapsed_s=elapsed_s,
             votes=self.votes,
             min_samples=self.min_samples,
+            max_price=max_price,
+            start_price=start_price,
         )
 
     @property

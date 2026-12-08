@@ -206,9 +206,9 @@ class Command(BaseCommand):
             "--smart-buy",
             action="store_true",
             help=(
-                "Seed ~15m of 1m closes, then poll: above urgency ceiling → wait dip; "
-                "at/under ceiling → wait short-term uptick. Ceiling widens over time "
-                "(lower-third → mid → soft). Mutually exclusive with --wait-trend. "
+                "Seed ~15m of 1m closes, then poll. Buy only under the launch "
+                "quote, and only on a short-term uptick. A print at or above "
+                "that quote keeps waiting. Mutually exclusive with --wait-trend. "
                 "Works with --dry-run. Default timeout 0 = until buy or Ctrl+C."
             ),
         )
@@ -617,22 +617,26 @@ class Command(BaseCommand):
         max_price=None,
     ) -> str:
         """
-        Seed lookback range, then poll until uptick (cheap) or dip (extended).
+        Seed lookback range, then poll until price is under the start
+        quote and the short-term tape is an uptick.
 
         timeout_s <= 0 means no deadline (Ctrl+C to abort).
         Optional min/max veto a trigger and keep chasing.
         """
         window = SmartBuyWindow(max_samples=DEFAULT_RANGE_SAMPLES)
         seed = _yahoo_lookback_closes(symbol, minutes=lookback_minutes)
-        decision = window.seed(seed)
+        decision = window.seed(
+            seed, max_price=max_price, start_price=start_quote
+        )
         seed_n = len(window.prices)
         start_txt = f"${start_quote:.2f}" if start_quote else "n/a"
         timeout_txt = "none (Ctrl+C)" if timeout_s <= 0 else f"{timeout_s:.0f}s"
         band = self._format_price_band(min_price, max_price)
         band_note = f"; band {band}" if band else ""
+        under = f"; fill only under {start_txt}" if start_quote else ""
         self.stdout.write(
             f"Smart-buy {symbol}: seeded {seed_n}/{lookback_minutes} 1m closes; "
-            f"start={start_txt}; poll={poll_s:.0f}s; timeout={timeout_txt}{band_note}"
+            f"start={start_txt}{under}; poll={poll_s:.0f}s; timeout={timeout_txt}{band_note}"
         )
         if seed_n:
             self.stdout.write(f"{symbol} seed {decision.detail}")
@@ -646,15 +650,20 @@ class Command(BaseCommand):
         t0 = time.monotonic()
         deadline = None if timeout_s <= 0 else (t0 + float(timeout_s))
 
-        # If seed already says buy (cheap+uptick on historical tape), still take
-        # one live print so we don't fire on a stale last bar alone.
+        # Seed can already say buy. Still take one live print so the fill is
+        # a fresh quote checked against the start price.
         while True:
             price = get_price()
             elapsed = time.monotonic() - t0
             if price is None or price <= 0:
                 self.stdout.write(self.style.WARNING(f"{symbol}: no price; retry"))
             else:
-                decision = window.push(price, elapsed_s=elapsed)
+                decision = window.push(
+                    price,
+                    elapsed_s=elapsed,
+                    max_price=max_price,
+                    start_price=start_quote,
+                )
                 improv = ""
                 if start_quote and price:
                     improv = f" improv={improvement_pct(start_quote, price):+.2f}%"
