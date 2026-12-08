@@ -1260,23 +1260,38 @@ def holding_history(request, stock_id):
     return JsonResponse(payload)
 
 
+# Match mobile/API default slice (api.views._TRADES_LIST_LIMIT).
+TRADES_PAGE_LIMIT = 250
+
+
 @login_required
 def trades(request):
-    """Trades page - summarize executed trades using holdings styling."""
+    """Trades page - summarize executed trades using holdings styling.
+
+    Default: newest TRADES_PAGE_LIMIT rows (fast path — sell P&L from stored
+    trade.cost, no full-fund FIFO). Opt in to the full history with ?all=1.
+    """
     fund = get_current_fund(request)
     if fund is None:
         return redirect('core:funds')
 
+    show_all = request.GET.get('all') in ('1', 'true', 'yes')
+
+    base_qs = Trade.objects.filter(fund=fund)
+    trades_total = base_qs.count()
+
     trade_qs = (
-        Trade.objects
-        .filter(fund=fund)
+        base_qs
         .select_related('stock', 'stock__advisor', 'discovery__advisor', 'sa')
-        .order_by('created', 'id')
+        .order_by('-created', '-id')
     )
+    if not show_all:
+        trade_qs = trade_qs[:TRADES_PAGE_LIMIT]
+    trade_list = list(trade_qs)
 
     # Legacy fallback when trade.discovery is unset: first discovery per (stock, SA).
-    sa_ids = {t.sa_id for t in trade_qs if t.sa_id}
-    stock_ids = {t.stock_id for t in trade_qs}
+    sa_ids = {t.sa_id for t in trade_list if t.sa_id}
+    stock_ids = {t.stock_id for t in trade_list}
 
     discoveries_map = {}
     if sa_ids:
@@ -1291,54 +1306,32 @@ def trades(request):
             if key not in discoveries_map:
                 discoveries_map[key] = discovery
 
-    inventory = defaultdict(lambda: {'shares': Decimal('0'), 'avg_cost': Decimal('0')})
-    metrics = {}
-
-    for trade in trade_qs:
-        state = inventory[trade.stock_id]
+    trades_payload = []
+    for trade in trade_list:
         shares = Decimal(trade.shares or 0)
         price = Decimal(trade.price or 0)
-        amount = shares * price
+        notional = shares * price
         current_price = Decimal(trade.stock.price or 0)
+        realized = trade.action == 'SELL'
 
-        if trade.action == 'BUY':
-            total_cost = (state['avg_cost'] * state['shares']) + amount
-            total_shares = state['shares'] + shares
-            avg_cost = total_cost / total_shares if total_shares else Decimal('0')
-            state['shares'] = total_shares
-            state['avg_cost'] = avg_cost
-
+        if not realized:
+            # Informational mark-to-market vs fill (neutral styling below).
             pl_amount = (current_price - price) * shares if shares else Decimal('0')
-            pl_percent = ((current_price / price) * Decimal('100') - Decimal('100')) if price > 0 else None
-
-            metrics[trade.id] = {
-                'cost': amount,
-                'pl_amount': pl_amount,
-                'pl_percent': pl_percent,
-                'realized': False,
-            }
-        else:
-            # Use stored cost if available (for SELL trades), otherwise use inventory tracking
-            if trade.cost:
-                avg_cost = trade.cost
-            else:
-                avg_cost = state['avg_cost'] if state['shares'] > 0 else price
+            pl_percent = (
+                ((current_price / price) * Decimal('100') - Decimal('100'))
+                if price > 0 else None
+            )
+        elif trade.cost:
+            avg_cost = trade.cost
             pl_amount = (price - avg_cost) * shares if shares else Decimal('0')
-            pl_percent = ((price / avg_cost) * Decimal('100') - Decimal('100')) if avg_cost > 0 else None
-            state['shares'] = max(state['shares'] - shares, Decimal('0'))
-
-            metrics[trade.id] = {
-                'cost': amount,
-                'pl_amount': pl_amount,
-                'pl_percent': pl_percent,
-                'realized': True,
-            }
-
-    trades_payload = []
-    for trade in reversed(trade_qs):
-        data = metrics.get(trade.id, {})
-        pl_amount = data.get('pl_amount')
-        realized = data.get('realized', False)
+            pl_percent = (
+                ((price / avg_cost) * Decimal('100') - Decimal('100'))
+                if avg_cost > 0 else None
+            )
+        else:
+            # No stored basis and no FIFO rebuild — leave blank rather than invent.
+            pl_amount = None
+            pl_percent = None
 
         # Signed green/red only for realized SELL P&L — buy mark-to-market is not an outcome.
         if realized and pl_amount is not None and pl_amount > 0:
@@ -1381,9 +1374,9 @@ def trades(request):
             'timestamp': trade.created,
             'timestamp_display': _format_trade_timestamp(trade.created),
             'action': trade.action,
-            'cost': data.get('cost', Decimal('0')),
+            'cost': notional,
             'pl_amount': pl_amount,
-            'pl_percent': data.get('pl_percent'),
+            'pl_percent': pl_percent,
             'pl_class': pl_class,
             'price_class': price_class,
             'realized': realized,
@@ -1410,10 +1403,16 @@ def trades(request):
             'trade_cumulative': float(snap.trade_cumulative or Decimal('0')),
         })
 
+    trades_truncated = (not show_all) and trades_total > TRADES_PAGE_LIMIT
+
     context = {
         'current_page': 'trades',
         'trades': trades_payload,
         'trades_chart_data_json': json.dumps(trades_chart_data),
+        'trades_total': trades_total,
+        'trades_limit': TRADES_PAGE_LIMIT,
+        'trades_truncated': trades_truncated,
+        'trades_show_all': show_all,
     }
     return render(request, 'core/trades.html', context)
 

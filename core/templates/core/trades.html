@@ -116,6 +116,23 @@
         height: 200px;
     }
 
+    .trades-more {
+        text-align: center;
+        padding: 1rem 1.25rem 1.5rem;
+        color: #64748b;
+        font-size: 0.875rem;
+    }
+
+    .trades-more a {
+        color: #2563eb;
+        font-weight: 600;
+        text-decoration: none;
+    }
+
+    .trades-more a:hover {
+        text-decoration: underline;
+    }
+
 </style>
 
 <div class="holdings-container"
@@ -253,6 +270,17 @@
                     </div>-->
                 </div>
             {% endfor %}
+            {% if trades_truncated %}
+                <div class="trades-more">
+                    Showing {{ trades|length }} of {{ trades_total }} trades.
+                    <a href="?all=1">Show all</a>
+                </div>
+            {% elif trades_show_all and trades_total > trades_limit %}
+                <div class="trades-more">
+                    Showing all {{ trades_total }} trades.
+                    <a href="{% url 'core:trades' %}">Show recent {{ trades_limit }}</a>
+                </div>
+            {% endif %}
         </div>
         <div id="trade-detail-panel" class="holdings-panel holding-detail-panel" hidden>
             <div id="trade-detail-content" class="holding-detail-content"></div>
