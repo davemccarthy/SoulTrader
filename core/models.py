@@ -230,6 +230,8 @@ class Stock(models.Model):
     website = models.URLField(blank=True, default="")
     beta = models.DecimalField(max_digits=5, decimal_places=2, null=True, blank=True)
     price = models.DecimalField(max_digits=10, decimal_places=2, default=0.0)
+    # Prior regular-session close — pairs with price for day change % (holdings Session view).
+    previous_close = models.DecimalField(max_digits=10, decimal_places=2, null=True, blank=True)
     advisor = models.ForeignKey(Advisor, on_delete=models.DO_NOTHING, null=True, blank=True, default=None)
     updated = models.DateTimeField(auto_now=True)
 
@@ -690,10 +692,21 @@ class Stock(models.Model):
             ticker = yf.Ticker(self.symbol)
             info = ticker.fast_info
             price = info.get('lastPrice') or info.get('regularMarketPrice')
+            prev_close = (
+                info.get('regularMarketPreviousClose')
+                or info.get('previousClose')
+            )
 
             # Update price
             if price:
-                self.price =  Decimal(str(price))
+                self.price = Decimal(str(price))
+            if prev_close:
+                try:
+                    prev = Decimal(str(prev_close))
+                    if prev > 0:
+                        self.previous_close = prev
+                except Exception:
+                    pass
 
             self.save()
 

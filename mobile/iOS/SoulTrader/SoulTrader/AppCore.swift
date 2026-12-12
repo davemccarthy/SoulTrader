@@ -18,6 +18,12 @@ enum ReturnPercentMode {
     case invested
 }
 
+/// Holdings list far-right pair: lifetime basis vs session mark.
+enum HoldingMetricMode {
+    case position  // avg cost + position P&L%
+    case session   // current + today %
+}
+
 struct UserProfile: Decodable {
     let id: Int
     let username: String
@@ -218,6 +224,8 @@ struct HoldingResponse: Decodable, Identifiable {
     let averagePrice: String
     /// Buys on this open position (initial=1; each rebuy increments).
     let tranches: Int
+    /// Mark vs prior close (%). Nil until stock has previous_close.
+    let dayChangePercent: Double?
     let discoveryName: String?
     let discoveryLogo: String?
     let discoveryComment: String?
@@ -232,6 +240,7 @@ struct HoldingResponse: Decodable, Identifiable {
         case shares
         case averagePrice = "average_price"
         case tranches
+        case dayChangePercent = "day_change_percent"
         case discoveryName = "discovery_name"
         case discoveryLogo = "discovery_logo"
         case discoveryComment = "discovery_comment"
@@ -248,6 +257,7 @@ struct HoldingResponse: Decodable, Identifiable {
         shares = try c.decode(Int.self, forKey: .shares)
         averagePrice = try c.decode(String.self, forKey: .averagePrice)
         tranches = try c.decodeIfPresent(Int.self, forKey: .tranches) ?? 0
+        dayChangePercent = try c.decodeIfPresent(Double.self, forKey: .dayChangePercent)
         discoveryName = try c.decodeIfPresent(String.self, forKey: .discoveryName)
         discoveryLogo = try c.decodeIfPresent(String.self, forKey: .discoveryLogo)
         discoveryComment = try c.decodeIfPresent(String.self, forKey: .discoveryComment)
@@ -1300,6 +1310,7 @@ final class AuthViewModel: ObservableObject {
     @Published var isLoading = false
     @Published var statusMessage: String?
     @Published var returnPercentMode: ReturnPercentMode = .total
+    @Published var holdingMetricMode: HoldingMetricMode = .position
 
     /// Holdings fund-description sheet: "Dismiss all" skips auto-present until logout or cold launch.
     private var fundDescriptionDismissAllSession = false
@@ -1363,6 +1374,10 @@ final class AuthViewModel: ObservableObject {
 
     func toggleReturnPercentMode() {
         returnPercentMode = (returnPercentMode == .total) ? .invested : .total
+    }
+
+    func toggleHoldingMetricMode() {
+        holdingMetricMode = (holdingMetricMode == .position) ? .session : .position
     }
 
     /// Whether the fund description sheet may auto-open (Holdings): not session-dismiss-all,

@@ -66,7 +66,12 @@ struct HoldingsView: View {
                                     imageTickerPair(symbol: holding.stock.symbol)
                                     middleCompanyDiscoveryPair(holding: holding)
                                     Spacer()
-                                    pricePnlPair(holding: holding)
+                                    Button {
+                                        viewModel.toggleHoldingMetricMode()
+                                    } label: {
+                                        pricePnlPair(holding: holding)
+                                    }
+                                    .buttonStyle(.plain)
                                 }
                                 .padding(.vertical, 4)
                                 .padding(.horizontal, 6)
@@ -235,16 +240,43 @@ struct HoldingsView: View {
         let currentDecimal = decimal(from: holding.stock.price)
         let avgDecimal = decimal(from: holding.averagePrice)
         let pnlPercent = computePnlPercent(price: currentDecimal, average: avgDecimal)
+        let dayChange = holding.dayChangePercent
+        let sessionMode = viewModel.holdingMetricMode == .session
+
+        let topValue: String = {
+            if sessionMode { return formatCurrency(currentDecimal) }
+            return formatCurrency(avgDecimal)
+        }()
+        let topColor: Color = {
+            if sessionMode { return Theme.signedColor(for: dayChange) }
+            return Theme.valuePrimary
+        }()
+        let bottomValue: String = {
+            if sessionMode { return formatSignedPercent(dayChange) }
+            return formatPercent(pnlPercent)
+        }()
+        let bottomColor: Color = {
+            if sessionMode { return Theme.signedColor(for: dayChange) }
+            return Theme.signedColor(for: pnlPercent)
+        }()
+
         return VStack(alignment: .trailing, spacing: Theme.metricSpacing) {
-            Text(formatCurrency(avgDecimal))
-                .appStyle(.metricValue)
+            Text(topValue)
+                .appStyle(.metricValue, color: topColor)
                 .lineLimit(1)
 
-            Text(formatPercent(pnlPercent))
-                .appStyle(.inlineMetricValue, color: Theme.signedColor(for: pnlPercent))
+            Text(bottomValue)
+                .appStyle(.inlineMetricValue, color: bottomColor)
                 .lineLimit(1)
         }
         .frame(minWidth: 62, alignment: .trailing)
+        .accessibilityLabel(sessionMode ? "Session metrics" : "Position metrics")
+        .accessibilityHint("Double tap to switch position and session metrics")
+    }
+
+    private func formatSignedPercent(_ value: Double?) -> String {
+        guard let value else { return "—" }
+        return String(format: "%@%.2f%%", value >= 0 ? "+" : "", value)
     }
 
     private func decimal(from text: String?) -> Decimal? {

@@ -37,6 +37,58 @@ logger = logging.getLogger(__name__)
 _TRADES_LIST_LIMIT = 250
 
 
+def _stock_day_change_percent(stock) -> float | None:
+    """Live mark vs prior close (%). None when previous_close is missing."""
+    try:
+        price = Decimal(str(stock.price or 0))
+        prev = stock.previous_close
+        if prev is None:
+            return None
+        prev = Decimal(str(prev))
+        if price <= 0 or prev <= 0:
+            return None
+        return float((price / prev - 1) * 100)
+    except Exception:
+        return None
+
+
+def _backfill_missing_previous_closes(stocks) -> None:
+    """Best-effort Yahoo prior-close fill for Session metrics (once per symbol)."""
+    missing = [
+        s for s in stocks
+        if s.previous_close is None or Decimal(str(s.previous_close)) <= 0
+    ]
+    if not missing:
+        return
+
+    from concurrent.futures import ThreadPoolExecutor, as_completed
+
+    import yfinance as yf
+
+    def fetch_prev(symbol: str):
+        try:
+            info = yf.Ticker(symbol).fast_info
+            raw = info.get("regularMarketPreviousClose") or info.get("previousClose")
+            if raw is None:
+                return symbol, None
+            prev = Decimal(str(raw))
+            return symbol, prev if prev > 0 else None
+        except Exception:
+            return symbol, None
+
+    by_symbol = {s.symbol: s for s in missing}
+    workers = min(8, len(missing))
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        futures = [pool.submit(fetch_prev, s.symbol) for s in missing]
+        for fut in as_completed(futures):
+            symbol, prev = fut.result()
+            stock = by_symbol.get(symbol)
+            if stock is None or prev is None:
+                continue
+            stock.previous_close = prev
+            stock.save(update_fields=["previous_close", "updated"])
+
+
 def _compose_fund_description_for_api(fund: Profile, dashboard: Dict[str, Any]) -> str:
     """
     Automated intro (risk, spread, sentiment, age, equity share) + optional admin free text
@@ -121,6 +173,7 @@ def get_holdings(request):
         '-id',
     ).select_related('stock', 'stock__advisor', 'discovery__advisor')
     holdings = list(holdings_qs)
+    _backfill_missing_previous_closes([h.stock for h in holdings])
     serializer = HoldingSerializer(holdings, many=True)
     payload = serializer.data
 
@@ -140,6 +193,7 @@ def get_holdings(request):
             item['discovery_explanation'] = ""
             item['discovery_meta'] = None
         item['sell_instructions'] = _sell_instructions_payload(discovery)
+        item['day_change_percent'] = _stock_day_change_percent(holding.stock)
 
     return Response(payload)
 
