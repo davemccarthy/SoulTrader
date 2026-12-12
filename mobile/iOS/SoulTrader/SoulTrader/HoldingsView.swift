@@ -247,10 +247,7 @@ struct HoldingsView: View {
             if sessionMode { return formatCurrency(currentDecimal) }
             return formatCurrency(avgDecimal)
         }()
-        let topColor: Color = {
-            if sessionMode { return Theme.signedColor(for: dayChange) }
-            return Theme.valuePrimary
-        }()
+        // Current (and avg) stay neutral — only the % line carries signed color.
         let bottomValue: String = {
             if sessionMode { return formatSignedPercent(dayChange) }
             return formatPercent(pnlPercent)
@@ -262,7 +259,7 @@ struct HoldingsView: View {
 
         return VStack(alignment: .trailing, spacing: Theme.metricSpacing) {
             Text(topValue)
-                .appStyle(.metricValue, color: topColor)
+                .appStyle(.metricValue, color: Theme.valuePrimary)
                 .lineLimit(1)
 
             Text(bottomValue)
