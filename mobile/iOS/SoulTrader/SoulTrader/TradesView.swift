@@ -34,10 +34,12 @@ struct TradesView: View {
                                 totalValue: fund.dashboard.totalValue,
                                 portfolioValue: fund.dashboard.holdingsMarketValue
                             ),
-                            middleTitle: "TRADE",
-                            middleValue: formatPercent(fund.dashboard.tradePnl),
-                            middleColor: Theme.signedColor(for: fund.dashboard.tradePnl),
-                            todayPercent: fund.dashboard.todayPercent
+                            middleTitle: "HOLD",
+                            middleValue: formatPercent(fund.dashboard.holdingsPnl),
+                            middleColor: Theme.signedColor(for: fund.dashboard.holdingsPnl),
+                            trailingTitle: "TRADE",
+                            trailingValue: formatPercent(fund.dashboard.tradePnl),
+                            trailingColor: Theme.signedColor(for: fund.dashboard.tradePnl)
                         )
                         .listRowInsets(EdgeInsets(top: 0, leading: 6, bottom: 8, trailing: 6))
                         .listRowBackground(Color.clear)

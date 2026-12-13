@@ -1815,7 +1815,56 @@ struct FundSecondarySummaryCard: View {
     let middleTitle: String
     let middleValue: String
     let middleColor: Color
-    let todayPercent: Double?
+    let trailingTitle: String
+    let trailingValue: String
+    let trailingColor: Color
+    var onTrailingTap: (() -> Void)? = nil
+
+    /// Convenience for funds global card (fixed TODAY trailing).
+    init(
+        countTitle: String,
+        countValue: String,
+        equityPercent: Double?,
+        middleTitle: String,
+        middleValue: String,
+        middleColor: Color,
+        todayPercent: Double?
+    ) {
+        self.countTitle = countTitle
+        self.countValue = countValue
+        self.equityPercent = equityPercent
+        self.middleTitle = middleTitle
+        self.middleValue = middleValue
+        self.middleColor = middleColor
+        self.trailingTitle = "TODAY"
+        self.trailingValue = Self.formatPercent(todayPercent)
+        self.trailingColor = Theme.signedColor(for: todayPercent)
+        self.onTrailingTap = nil
+    }
+
+    init(
+        countTitle: String,
+        countValue: String,
+        equityPercent: Double?,
+        middleTitle: String,
+        middleValue: String,
+        middleColor: Color,
+        trailingTitle: String,
+        trailingValue: String,
+        trailingColor: Color,
+        onTrailingTap: (() -> Void)? = nil
+    ) {
+        self.countTitle = countTitle
+        self.countValue = countValue
+        self.equityPercent = equityPercent
+        self.middleTitle = middleTitle
+        self.middleValue = middleValue
+        self.middleColor = middleColor
+        self.trailingTitle = trailingTitle
+        self.trailingValue = trailingValue
+        self.trailingColor = trailingColor
+        self.onTrailingTap = onTrailingTap
+    }
 
     var body: some View {
         SummaryMetricCard(items: [
@@ -1827,7 +1876,7 @@ struct FundSecondarySummaryCard: View {
             ),
             SummaryMetricItem(
                 title: "EQUITY",
-                value: formatPercent(equityPercent),
+                value: Self.formatPercent(equityPercent),
                 color: Theme.valuePrimary,
                 alignment: .trailing
             ),
@@ -1838,15 +1887,16 @@ struct FundSecondarySummaryCard: View {
                 alignment: .trailing
             ),
             SummaryMetricItem(
-                title: "TODAY",
-                value: formatPercent(todayPercent),
-                color: Theme.signedColor(for: todayPercent),
-                alignment: .trailing
+                title: trailingTitle,
+                value: trailingValue,
+                color: trailingColor,
+                alignment: .trailing,
+                onTap: onTrailingTap
             ),
         ])
     }
 
-    private func formatPercent(_ value: Double?) -> String {
+    static func formatPercent(_ value: Double?) -> String {
         guard let value else { return "—" }
         let normalized = abs(value) < 0.005 ? 0.0 : value
         return String(format: "%.2f%%", normalized)

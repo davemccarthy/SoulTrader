@@ -28,6 +28,7 @@ struct HoldingsView: View {
                         .listRowSeparator(.hidden)
 
                     if let fund = viewModel.selectedFund {
+                        let sessionMode = viewModel.holdingMetricMode == .session
                         FundSecondarySummaryCard(
                             countTitle: "STOCKS",
                             countValue: String(viewModel.holdings.count),
@@ -38,7 +39,14 @@ struct HoldingsView: View {
                             middleTitle: "HOLD",
                             middleValue: formatPercent(fund.dashboard.holdingsPnl),
                             middleColor: Theme.signedColor(for: fund.dashboard.holdingsPnl),
-                            todayPercent: fund.dashboard.todayPercent
+                            trailingTitle: sessionMode ? "TODAY" : "TRADE",
+                            trailingValue: formatPercent(
+                                sessionMode ? fund.dashboard.todayPercent : fund.dashboard.tradePnl
+                            ),
+                            trailingColor: Theme.signedColor(
+                                for: sessionMode ? fund.dashboard.todayPercent : fund.dashboard.tradePnl
+                            ),
+                            onTrailingTap: { viewModel.toggleHoldingMetricMode() }
                         )
                             .listRowInsets(EdgeInsets(top: 0, leading: 6, bottom: 8, trailing: 6))
                             .listRowBackground(Color.clear)
@@ -66,12 +74,7 @@ struct HoldingsView: View {
                                     imageTickerPair(symbol: holding.stock.symbol)
                                     middleCompanyDiscoveryPair(holding: holding)
                                     Spacer()
-                                    Button {
-                                        viewModel.toggleHoldingMetricMode()
-                                    } label: {
-                                        pricePnlPair(holding: holding)
-                                    }
-                                    .buttonStyle(.plain)
+                                    pricePnlPair(holding: holding)
                                 }
                                 .padding(.vertical, 4)
                                 .padding(.horizontal, 6)
@@ -268,7 +271,6 @@ struct HoldingsView: View {
         }
         .frame(minWidth: 62, alignment: .trailing)
         .accessibilityLabel(sessionMode ? "Session metrics" : "Position metrics")
-        .accessibilityHint("Double tap to switch position and session metrics")
     }
 
     private func formatSignedPercent(_ value: Double?) -> String {
