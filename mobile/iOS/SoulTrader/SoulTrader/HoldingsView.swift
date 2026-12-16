@@ -738,9 +738,12 @@ enum SellInstructionFormatting {
                 String(format: "Sell if price range within %.0f%% over %.0f days (when in profit)", v * 100, v2),
                 ""
             )
-        case "PEAKED":
+        case "PEAKED", "TPEAKED":
             guard let v else { return ("", "") }
             var valueDisplay = String(format: "%.0f%% giveback", v)
+            if inst.instruction == "TPEAKED" {
+                valueDisplay = "Sell 1 tranche, " + valueDisplay
+            }
             if let minExit = inst.minExitPct {
                 valueDisplay += String(format: " (min exit +%.0f%%)", minExit)
             }

@@ -863,6 +863,7 @@ class SellInstruction(models.Model):
         ("TOPUP", "Top up to a percentage of the fund"),
         ("PROFIT_FLAT", "Price flatlined"),
         ("PEAKED", "Sell when down X% from peak since purchase"),
+        ("TPEAKED", "Sell one tranche when down X% from peak"),
     ]
 
     discovery = models.ForeignKey(Discovery, on_delete=models.DO_NOTHING)

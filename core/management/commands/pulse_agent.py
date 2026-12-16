@@ -41,7 +41,7 @@ from core.management.commands.fund_watch import (
     _update_trail,
 )
 from core.models import Discovery, Holding, Profile, SmartAnalysis, Stock, Trade
-from core.services.execution import execute_buy, execute_sell
+from core.services.execution import execute_buy, execute_sell_holding
 from core.services.health.so_ratings import (
     opportunity_grade_at_least,
     score_to_opportunity_grade,
@@ -205,7 +205,7 @@ class Command(BaseCommand):
         parser.add_argument(
             "--dry-run",
             action="store_true",
-            help="Log would-buy / would-sell; no execute_buy / execute_sell.",
+            help="Log would-buy / would-sell; no execute_buy / execute_sell_holding.",
         )
         parser.add_argument(
             "--min-grade",
@@ -694,7 +694,7 @@ class Command(BaseCommand):
                 continue
             sa = self._ensure_sa(sa)
             self._emit(cron, msg)
-            execute_sell(
+            execute_sell_holding(
                 sa=sa,
                 fund=fund,
                 holding=holding,

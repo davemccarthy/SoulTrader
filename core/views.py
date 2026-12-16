@@ -757,7 +757,7 @@ def holding_detail(request, stock_id):
                     # value1 = original stop price, value2 = max_days
                     instruction_data['max_days'] = int(instruction.value2) if instruction.value2 is not None else 28
                     instruction_data['status'] = 'pending'  # Status determined during analysis
-                elif instruction.instruction == 'PEAKED' and instruction.value1 and discovery and discovery.created:
+                elif instruction.instruction in ('PEAKED', 'TPEAKED') and instruction.value1 and discovery and discovery.created:
                     # value1 = giveback % of peak gain; value2 = min peak %; min exit = min peak / 2
                     giveback_pct = float(instruction.value1)
                     min_peak_gain_pct = float(instruction.value2) if instruction.value2 is not None else 5.0
@@ -777,6 +777,9 @@ def holding_detail(request, stock_id):
                         cp = float(current_price)
                         instruction_data['peak_price'] = peak_price
                         instruction_data['pct_from_peak'] = ((cp - peak_price) / peak_price) * 100
+                    if instruction.instruction == 'TPEAKED' and fund is not None and fund.spread:
+                        instruction_data['tranche_dollars'] = float(fund.average_spend())
+                        instruction_data['tranches'] = int(holding.tranches or 0)
                 elif instruction.instruction == 'TOPUP' and instruction.value1:
                     _annotate_topup(instruction_data, fund, holding, current_price)
 
@@ -1127,7 +1130,7 @@ def holding_history(request, stock_id):
                 # value1 = original stop price, value2 = max_days
                 instruction_data['max_days'] = int(instruction.value2) if instruction.value2 is not None else 28
                 instruction_data['status'] = 'pending'  # Status determined during analysis
-            elif instruction.instruction == 'PEAKED' and instruction.value1 and discovery_obj and discovery_obj.created:
+            elif instruction.instruction in ('PEAKED', 'TPEAKED') and instruction.value1 and discovery_obj and discovery_obj.created:
                 # value1 = giveback % of peak gain; value2 = min peak %; min exit = min peak / 2
                 giveback_pct = float(instruction.value1)
                 min_peak_gain_pct = float(instruction.value2) if instruction.value2 is not None else 5.0
@@ -1147,6 +1150,9 @@ def holding_history(request, stock_id):
                     cp = float(current_price)
                     instruction_data['peak_price'] = peak_price
                     instruction_data['pct_from_peak'] = ((cp - peak_price) / peak_price) * 100
+                if instruction.instruction == 'TPEAKED' and fund is not None and fund.spread:
+                    instruction_data['tranche_dollars'] = float(fund.average_spend())
+                    instruction_data['tranches'] = int(holding.tranches or 0) if holding is not None else None
             elif instruction.instruction == 'TOPUP' and instruction.value1:
                 _annotate_topup(instruction_data, fund, holding, current_price)
 

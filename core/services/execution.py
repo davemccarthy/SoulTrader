@@ -55,8 +55,42 @@ def _sync_fund_cash(fund, locked_fund) -> None:
     fund.cash = locked_fund.cash
 
 
-# Sell all for now
-def execute_sell(sa, fund, holding, explanation):
+def tranche_sell_plan(shares, tranches, price, tranche_dollars):
+    """
+    One dollar tranche of whole shares. Always leave at least one share.
+
+    Returns (shares_to_sell, tranches_after), or None when the stub stays put
+    (count already zero, only one share left, or the tranche cannot buy a share).
+
+    A full tranche that still leaves a share drops the count by one.
+    A tranche that would take the last share sells down to that share and
+    sets the count to zero.
+    """
+    held = int(shares or 0)
+    count = int(tranches or 0)
+    if count <= 0 or held <= 1:
+        return None
+    try:
+        px = price if isinstance(price, Decimal) else Decimal(str(price or 0))
+        budget = (
+            tranche_dollars
+            if isinstance(tranche_dollars, Decimal)
+            else Decimal(str(tranche_dollars or 0))
+        )
+    except (InvalidOperation, TypeError, ValueError):
+        return None
+    if px <= 0 or budget <= 0:
+        return None
+    want = int(budget / px)
+    if want < 1:
+        return None
+    room = held - 1
+    if want <= room:
+        return want, max(0, count - 1)
+    return room, 0
+
+
+def execute_sell_holding(sa, fund, holding, explanation):
     """
     Sell entire holding at current quote.
 
@@ -110,6 +144,101 @@ def execute_sell(sa, fund, holding, explanation):
 
         locked_fund.save(update_fields=["cash"])
         _sync_fund_cash(fund, locked_fund)
+
+
+def execute_sell_tranche(sa, fund, holding, explanation) -> bool:
+    """
+    Sell one average_spend tranche at the current quote. Keep the holding.
+
+    Leaves at least one share so the name, discovery, and rebuy stay alive.
+    Average cost is unchanged. Returns True when a sell was written.
+    """
+    if not getattr(fund, "spread", None):
+        logger.warning(
+            "Trade: %s tranche sell skipped — fund has no spread",
+            getattr(fund, "name", fund),
+        )
+        return False
+    holding.stock.refresh()
+    stock_ref = holding.stock
+    sell_price = stock_ref.price
+    holding_pk = holding.pk
+    tranche_dollars = fund.average_spend()
+
+    with transaction.atomic():
+        locked_fund = _lock_fund(fund)
+        locked_holding = _lock_holding(holding_pk, fund.pk)
+        if locked_holding is None:
+            logger.warning(
+                "Trade: %s tranche sell skipped — holding %s gone or empty",
+                fund.name,
+                holding_pk,
+            )
+            _sync_fund_cash(fund, locked_fund)
+            return False
+
+        plan = tranche_sell_plan(
+            locked_holding.shares,
+            locked_holding.tranches,
+            sell_price,
+            tranche_dollars,
+        )
+        if plan is None:
+            logger.info(
+                "Trade: %s tranche sell skipped for %s "
+                "(shares=%s tranches=%s price=%s tranche=%s)",
+                fund.name,
+                stock_ref.symbol,
+                locked_holding.shares,
+                locked_holding.tranches,
+                _fmt_usd(sell_price),
+                _fmt_usd(tranche_dollars),
+            )
+            _sync_fund_cash(fund, locked_fund)
+            return False
+
+        sell_n, tranches_after = plan
+        cost_basis = locked_holding.average_price or Decimal("0")
+        discovery_ref = locked_holding.discovery
+        proceeds = Decimal(sell_n) * Decimal(str(sell_price or 0))
+
+        logger.info(
+            "Trade: %s selling %s of %s shares of %s at $%s "
+            "(tranche $%s, tranches %s → %s). %s",
+            fund.name,
+            sell_n,
+            locked_holding.shares,
+            stock_ref.symbol,
+            _fmt_usd(sell_price),
+            _fmt_usd(tranche_dollars),
+            locked_holding.tranches,
+            tranches_after,
+            explanation,
+        )
+
+        locked_fund.cash = (locked_fund.cash or Decimal("0")) + proceeds
+        locked_holding.shares = int(locked_holding.shares) - sell_n
+        locked_holding.tranches = tranches_after
+        locked_holding.save(update_fields=["shares", "tranches"])
+
+        trade = Trade()
+        trade.sa = sa
+        trade.user = locked_fund.user
+        trade.fund = locked_fund
+        trade.action = "SELL"
+        trade.stock = stock_ref
+        trade.discovery = discovery_ref
+        trade.price = sell_price
+        trade.shares = sell_n
+        trade.cost = cost_basis
+        trade.explanation = explanation
+        trade.save()
+
+        locked_fund.save(update_fields=["cash"])
+        _sync_fund_cash(fund, locked_fund)
+        holding.shares = locked_holding.shares
+        holding.tranches = locked_holding.tranches
+        return True
 
 
 def execute_buy(
@@ -249,7 +378,7 @@ def execute_buy_exact_shares(
     When replace_discovery is True, holding.discovery is set to discovery even if
     already set (so the receiving fund uses the new User discovery / default SIs).
 
-    Cash debit is row-locked (same race fix as execute_buy / execute_sell).
+    Cash debit is row-locked (same race fix as execute_buy / execute_sell_holding).
     """
     shares = int(shares)
     if shares <= 0:
@@ -446,7 +575,7 @@ def transfer_holding(
         if discovery is None:
             raise TransferError(f"No User discovery created for {stock.symbol}")
 
-        execute_sell(sa, from_fund, holding, sell_explanation)
+        execute_sell_holding(sa, from_fund, holding, sell_explanation)
         bought = execute_buy_exact_shares(
             sa,
             to_fund,

@@ -13,7 +13,12 @@ from django.utils import timezone
 from django.db.models import Q
 
 from core.models import Holding, Discovery, Profile, Trade
-from core.services.execution import execute_buy, execute_buy_exact_shares, execute_sell
+from core.services.execution import (
+    execute_buy,
+    execute_buy_exact_shares,
+    execute_sell_holding,
+    execute_sell_tranche,
+)
 from core.services.risk.headline_screen import fetch_headlines
 from core.services.intraday_stabilize import (
     STABILIZE_MINUTES_DEFAULT,
@@ -191,7 +196,7 @@ def recycle_equity_cap(sa, fund: Profile) -> int:
             continue
         pnl = metrics["pnl"]
         cost = metrics["cost"]
-        execute_sell(
+        execute_sell_holding(
             sa,
             fund,
             holding,
@@ -1197,7 +1202,7 @@ def analyse_drop(sa, dropped_stocks):
             conf,
             age,
         )
-        execute_sell(
+        execute_sell_holding(
             sa,
             fund,
             holding,
@@ -1288,7 +1293,7 @@ def analyze_holdings(sa, funds):
                     for instruction in instructions:
                         if instruction.instruction == 'STOP_PRICE':
                             if instruction.value1 and holding.stock.price < instruction.value1:
-                                execute_sell(sa, fund, holding, f"{holding.stock.symbol} fell to stop-loss of ${instruction.value1:.2f}")
+                                execute_sell_holding(sa, fund, holding, f"{holding.stock.symbol} fell to stop-loss of ${instruction.value1:.2f}")
                                 break
 
                         elif instruction.instruction == 'STOP_PERCENTAGE':
@@ -1308,7 +1313,7 @@ def analyze_holdings(sa, funds):
                                 else:
                                     stop_px = mult
                                 if holding.stock.price < stop_px:
-                                    execute_sell(
+                                    execute_sell_holding(
                                         sa, fund, holding,
                                         f"{holding.stock.symbol} hit stop ${stop_px:.2f} "
                                         f"({instruction.value1}× avg ${avg:.2f})",
@@ -1317,7 +1322,7 @@ def analyze_holdings(sa, funds):
 
                         elif instruction.instruction == 'TARGET_PRICE':
                             if analyse_target(holding, instruction.value1, discovery):
-                                execute_sell(
+                                execute_sell_holding(
                                     sa, fund, holding,
                                     f"{holding.stock.symbol} reached target price of ${instruction.value1:.2f}",
                                 )
@@ -1328,7 +1333,7 @@ def analyze_holdings(sa, funds):
                             if instruction.value1 and avg:
                                 target_px = Decimal(str(instruction.value1)) * Decimal(str(avg))
                                 if analyse_target(holding, target_px, discovery):
-                                    execute_sell(
+                                    execute_sell_holding(
                                         sa, fund, holding,
                                         f"{holding.stock.symbol} reached target "
                                         f"${target_px:.2f} ({instruction.value1}× avg ${avg:.2f})",
@@ -1338,7 +1343,7 @@ def analyze_holdings(sa, funds):
                         elif instruction.instruction == 'TARGET_INTRADAY':
                             if instruction.value1 and instruction.value2:
                                 if analyse_intraday(holding, instruction.value1, instruction.value2, discovery):
-                                    execute_sell(
+                                    execute_sell_holding(
                                         sa, fund, holding,
                                         f"{holding.stock.symbol} captured intraday target "
                                         f"({instruction.value1}× avg, {instruction.value2} giveback)",
@@ -1358,7 +1363,7 @@ def analyze_holdings(sa, funds):
                                     current_target = float(buy_price)  # After max_days, target = buy_price (break-even)
 
                                 if analyse_target(holding, Decimal(str(current_target)), discovery):
-                                    execute_sell(sa, fund, holding, f"{holding.stock.symbol} diminishing target ${current_target:.2f} (day {days_held}/{max_days})")
+                                    execute_sell_holding(sa, fund, holding, f"{holding.stock.symbol} diminishing target ${current_target:.2f} (day {days_held}/{max_days})")
                                     break
                             else:
                                 logger.warning(f"TARGET_DIMINISHING invalid threshold (value1={instruction.value1}, buy_price={buy_price})")
@@ -1374,7 +1379,7 @@ def analyze_holdings(sa, funds):
                                 target_price = target_value / Decimal(str(holding.shares))
                                 
                                 if analyse_target(holding, target_price, discovery):
-                                    execute_sell(sa, fund, holding, f"{holding.stock.symbol} reached profit target (target price: ${target_price:.2f})")
+                                    execute_sell_holding(sa, fund, holding, f"{holding.stock.symbol} reached profit target (target price: ${target_price:.2f})")
                                     break
                             else:
                                 logger.warning(f"PROFIT_TARGET invalid threshold (value1={instruction.value1}, buy_price={buy_price})")
@@ -1386,7 +1391,7 @@ def analyze_holdings(sa, funds):
                                 if take > 0:
                                     pnl = _holding_unrealized_pnl(holding)
                                     if pnl >= take:
-                                        execute_sell(
+                                        execute_sell_holding(
                                             sa,
                                             fund,
                                             holding,
@@ -1415,7 +1420,7 @@ def analyze_holdings(sa, funds):
                                     current_stop = float(buy_price)  # After max_days, stop = buy_price (break-even)
                                 
                                 if holding.stock.price < Decimal(str(current_stop)):
-                                    execute_sell(sa, fund, holding,
+                                    execute_sell_holding(sa, fund, holding,
                                                 f"{holding.stock.symbol} hit augmenting stop-loss of ${current_stop:.2f} (day {days_held}/{max_days})")
                                     break
                             else:
@@ -1608,7 +1613,7 @@ def analyze_holdings(sa, funds):
                                                 range_threshold = avg_price * range_threshold_pct
                                                 
                                                 if price_range <= range_threshold:
-                                                    execute_sell(sa, fund, holding, f"Flat near {range_threshold_pct:.0f}% over {evaluation_days} days")
+                                                    execute_sell_holding(sa, fund, holding, f"Flat near {range_threshold_pct:.0f}% over {evaluation_days} days")
                                                     break
                                     except Exception as e:
                                         logger.warning(f"Error checking PROFIT_FLAT for {holding.stock.symbol}: {e}")
@@ -1626,7 +1631,7 @@ def analyze_holdings(sa, funds):
                                 and avg
                                 and holding.stock.price > avg
                             ):
-                                execute_sell(
+                                execute_sell_holding(
                                     sa,
                                     fund,
                                     holding,
@@ -1658,10 +1663,10 @@ def analyze_holdings(sa, funds):
                         elif instruction.instruction == 'NOT_TRENDING':
                             trending = holding.stock.is_trending()
                             if trending is False:  # Explicitly False (not None)
-                                execute_sell(sa, fund, holding, f"{holding.stock.symbol} no longer trending (low volume)")
+                                execute_sell_holding(sa, fund, holding, f"{holding.stock.symbol} no longer trending (low volume)")
                                 break
 
-                        elif instruction.instruction == 'PEAKED':
+                        elif instruction.instruction in ('PEAKED', 'TPEAKED'):
                             if not peaked_allowed:
                                 continue
                             min_peak_gain_pct = float(instruction.value2 or 5.0)
@@ -1673,20 +1678,22 @@ def analyze_holdings(sa, funds):
                                 min_peak_gain_pct=min_peak_gain_pct,
                                 min_exit_pct=min_exit_pct,
                             ):
-                                execute_sell(
-                                    sa,
-                                    fund,
-                                    holding,
+                                note = (
                                     f"{holding.stock.symbol} down {instruction.value1}% from peak "
-                                    f"(min exit +{min_exit_pct:.0f}%)",
+                                    f"(min exit +{min_exit_pct:.0f}%)"
                                 )
-                                break
+                                if instruction.instruction == 'TPEAKED':
+                                    if execute_sell_tranche(sa, fund, holding, f"{note} — 1 tranche"):
+                                        break
+                                else:
+                                    execute_sell_holding(sa, fund, holding, note)
+                                    break
 
                         elif instruction.instruction == 'END_DAY' and end_day:
                             avg = holding.average_price or discovery.price
                             target_px = _session_exit_threshold_px(instruction.value1, avg)
                             if target_px and holding.stock.price >= target_px:
-                                execute_sell(
+                                execute_sell_holding(
                                     sa, fund, holding,
                                     f"{holding.stock.symbol} end of day "
                                     f"${holding.stock.price:.2f} >= ${target_px:.2f} "
@@ -1704,7 +1711,7 @@ def analyze_holdings(sa, funds):
                                 avg = holding.average_price or discovery.price
                                 target_px = _session_exit_threshold_px(instruction.value1, avg)
                                 if target_px and holding.stock.price >= target_px:
-                                    execute_sell(
+                                    execute_sell_holding(
                                         sa,
                                         fund,
                                         holding,
@@ -1726,7 +1733,7 @@ def analyze_holdings(sa, funds):
                                 avg = holding.average_price or discovery.price
                                 target_px = _session_exit_threshold_px(instruction.value1, avg)
                                 if target_px and holding.stock.price >= target_px:
-                                    execute_sell(
+                                    execute_sell_holding(
                                         sa, fund, holding,
                                         f"{holding.stock.symbol} end of week "
                                         f"${holding.stock.price:.2f} >= ${target_px:.2f} "

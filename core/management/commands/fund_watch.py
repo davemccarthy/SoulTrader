@@ -12,7 +12,7 @@ Trail: arm at +arm% vs avg; track HWM after arm; SELL when price falls below
 (peak P&L% − giveback) pp of entry. Status returns to ARMED if price recovers.
 
 --cron: log to logs/soultrader.log (no TTY redraw); loop until flat book or RTH close.
---auto-sell: execute_sell on SELL signals (relayed to --sell-funds, else watch fund).
+--auto-sell: execute_sell_holding on SELL signals (relayed to --sell-funds, else watch fund).
 --diminish: unarmed ladder 0.8/0.2 → 0.6/0.1 → 0.4/0.0 by holding age (base from --arm/--giveback).
 """
 
@@ -31,7 +31,7 @@ from django.core.management.base import BaseCommand, CommandError
 from django.utils import timezone
 
 from core.models import Holding, Profile, SmartAnalysis, Stock
-from core.services.execution import execute_sell
+from core.services.execution import execute_sell_holding
 from core.services.market import market_open, rth_session_open
 
 logger = logging.getLogger(__name__)
@@ -264,7 +264,7 @@ class Command(BaseCommand):
         parser.add_argument(
             "--auto-sell",
             action="store_true",
-            help="On SELL status, execute_sell (atomic cash). Uses --sell-funds.",
+            help="On SELL status, execute_sell_holding (atomic cash). Uses --sell-funds.",
         )
         parser.add_argument(
             "--sell-funds",
@@ -444,7 +444,7 @@ class Command(BaseCommand):
             self._emit(cron, msg, level="info")
             if not cron:
                 self.stdout.write(self.style.ERROR(msg))
-            execute_sell(
+            execute_sell_holding(
                 sa=sa,
                 fund=fund,
                 holding=holding,

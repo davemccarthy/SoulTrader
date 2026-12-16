@@ -16,11 +16,11 @@ from django.core.management.base import BaseCommand, CommandError
 from django.utils import timezone
 
 from core.models import Holding, Stock, Profile, SmartAnalysis
-from core.services.execution import execute_sell
+from core.services.execution import execute_sell_holding
 
 
 def _position_pnl(shares, price, average_price):
-    """P&L if sold at price. Cost basis is average_price, same as execute_sell."""
+    """P&L if sold at price. Cost basis is average_price, same as execute_sell_holding."""
     price = price or Decimal("0")
     avg = average_price or Decimal("0")
     shares_d = Decimal(shares)
@@ -215,7 +215,7 @@ class Command(BaseCommand):
                     f'(value: ${proceeds:,.2f}, cost: ${cost:,.2f}, P&L: {pnl_text})'
                 )
                 if not dry_run:
-                    execute_sell(
+                    execute_sell_holding(
                         sa=sa,
                         fund=fund,
                         holding=holding,
