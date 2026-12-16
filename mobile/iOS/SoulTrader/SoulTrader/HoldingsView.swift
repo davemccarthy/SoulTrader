@@ -636,6 +636,9 @@ enum SellInstructionFormatting {
         if valueDisplay.isEmpty {
             return "\(title): —\(triggered)"
         }
+        if inst.instruction == "TPEAKED" {
+            return "\(title) when \(valueDisplay)\(extra)\(triggered)"
+        }
         return "\(title): \(valueDisplay)\(extra)\(triggered)"
     }
 
@@ -741,9 +744,6 @@ enum SellInstructionFormatting {
         case "PEAKED", "TPEAKED":
             guard let v else { return ("", "") }
             var valueDisplay = String(format: "%.0f%% giveback", v)
-            if inst.instruction == "TPEAKED" {
-                valueDisplay = "Sell 1 tranche, " + valueDisplay
-            }
             if let minExit = inst.minExitPct {
                 valueDisplay += String(format: " (min exit +%.0f%%)", minExit)
             }

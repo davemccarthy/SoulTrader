@@ -2618,9 +2618,6 @@
                 } else if ((inst.instruction === 'PEAKED' || inst.instruction === 'TPEAKED') && inst.value != null) {
                     // value1 = giveback % of peak gain; min exit derived as min peak / 2 (value2)
                     valueDisplay = `${inst.value}% giveback`;
-                    if (inst.instruction === 'TPEAKED') {
-                        valueDisplay = `Sell 1 tranche, ${valueDisplay}`;
-                    }
                     if (inst.min_exit_pct != null) {
                         valueDisplay += ` (min exit +${Number(inst.min_exit_pct).toFixed(0)}%)`;
                     }
@@ -2656,7 +2653,8 @@
                 }
 
                 const statusIndicator = inst.status === 'active' ? ' ⚠️ TRIGGERED' : '';
-                const text = `${label}: ${valueDisplay}${extraInfo}${statusIndicator}`;
+                const joiner = inst.instruction === 'TPEAKED' ? ' when ' : ': ';
+                const text = `${label}${joiner}${valueDisplay}${extraInfo}${statusIndicator}`;
                 
                 return `<p>${escapeHtml(text)}</p>`;
             }).join('');
