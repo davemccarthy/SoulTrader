@@ -14,13 +14,7 @@ from django.db.models import Q
 
 from core.models import Holding, Discovery, Profile, Trade
 from core.services.execution import execute_buy, execute_buy_exact_shares, execute_sell
-from core.services.risk.headline_screen import (
-    fetch_headlines,
-    log_headline_rebuy_flatten,
-    rebuy_flatten_explanation,
-    rebuy_headline_decision,
-    screen_headlines_for_rebuy,
-)
+from core.services.risk.headline_screen import fetch_headlines
 from core.services.intraday_stabilize import (
     STABILIZE_MINUTES_DEFAULT,
     is_down_vs_minutes_ago,
@@ -387,44 +381,6 @@ def _vwap_only_chase_blocked(holding, current_price, gate_via: str) -> bool:
         )
         return True
     return False
-
-
-def _percentage_rebuy_headline_action(holding, drop_pct, instruction_name="PERCENTAGE_REBUY"):
-    """
-    After technical REBUY/DOUBLE gates: BUY (default), HOLD, or SELL on company news.
-    Returns (action, HeadlineScreenResult).
-    """
-    stock = holding.stock
-    discovery = holding.discovery
-    advisor_name = ""
-    python_class = ""
-    entered = ""
-    if discovery is not None:
-        entered = (discovery.explanation or "").split(" | ")[0].strip()
-        advisor = getattr(discovery, "advisor", None)
-        if advisor is not None:
-            advisor_name = advisor.name or ""
-            python_class = advisor.python_class or ""
-
-    avg = holding.average_price
-    result = screen_headlines_for_rebuy(
-        stock.symbol,
-        advisor=advisor_name,
-        trigger=f"{instruction_name} {python_class or 'holding'} existing position",
-        position_context={
-            "drop_vs_avg": float(drop_pct),
-            "average_price": str(avg) if avg is not None else "",
-            "last": str(stock.price) if stock.price is not None else "",
-            "tranches": int(holding.tranches or 0),
-            "entered_as": entered,
-        },
-    )
-    action = rebuy_headline_decision(result)
-    if action == "sell":
-        log_headline_rebuy_flatten(advisor_name or "holding", stock.symbol, result)
-    elif action == "hold":
-        logger.info("%s rebuy HOLD: %s", stock.symbol, result.reason or result.stage)
-    return action, result
 
 
 def _rebuy_baseline_assessment(holding):
@@ -1469,7 +1425,8 @@ def analyze_holdings(sa, funds):
                             # value2 = max tranche count vs holding.tranches (default 5; <=0 = unlimited).
                             # Recovery: _percentage_rebuy_intraday_via (RTH, trend>0.02, PC|VWAP+0.5%).
                             # VWAP-only: also block if last > prior Rebuy/Double fill (no bounce chase).
-                            # Then headline BUY/HOLD/SELL and sector-ETF downer — same as rebuy.
+                            # Sector-ETF downer can defer the add. No headline HOLD/SELL —
+                            # LLM flatten on rebuy path caused NVDA-class disasters on stale news.
                             # REBUY adds one fund tranche; DOUBLE buys current share count.
                             double = instruction.instruction == "PERCENTAGE_DOUBLE"
                             if instruction.value1 and holding.shares > 0 and buy_price:
@@ -1502,39 +1459,18 @@ def analyze_holdings(sa, funds):
                                         )
                                         continue
 
-                                    action, screen = _percentage_rebuy_headline_action(
-                                        holding, drop_pct, instruction.instruction
+                                    sector_block = _percentage_rebuy_sector_downer(
+                                        holding.stock
                                     )
-                                    sector_block = False
-                                    if action == "buy":
-                                        sector_block = _percentage_rebuy_sector_downer(
-                                            holding.stock
-                                        )
-                                    if action == "hold":
-                                        live_action = "hold"
-                                    elif action == "sell":
-                                        live_action = "sell"
-                                    elif sector_block:
-                                        live_action = "hold_sector"
-                                    else:
-                                        live_action = "rebuy"
+                                    live_action = (
+                                        "hold_sector" if sector_block else "rebuy"
+                                    )
                                     _log_rebuy_consensus_shadow(
                                         holding,
                                         drop_pct=drop_pct,
                                         live_action=live_action,
                                         instruction_name=instruction.instruction,
                                     )
-                                    if action == "hold":
-                                        continue
-                                    if action == "sell":
-                                        execute_sell(
-                                            sa,
-                                            fund,
-                                            holding,
-                                            rebuy_flatten_explanation(screen),
-                                        )
-                                        break
-
                                     if sector_block:
                                         continue
 
