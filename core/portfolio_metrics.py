@@ -115,8 +115,9 @@ def _dashboard_all_enabled_funds() -> Dict[str, Any]:
         )
         latest_total = (latest_agg["cash"] or Decimal("0")) + (latest_agg["holdings"] or Decimal("0"))
         previous_total = (previous_agg["cash"] or Decimal("0")) + (previous_agg["holdings"] or Decimal("0"))
-        if previous_total > 0:
-            today_percent = ((latest_total - previous_total) / previous_total) * Decimal("100")
+        # Day dollar change as % of seed capital (same yardstick as PROFIT).
+        if total_investment > 0:
+            today_percent = ((latest_total - previous_total) / total_investment) * Decimal("100")
 
     return {
         "total_value": float(total_value),
@@ -133,7 +134,7 @@ def _dashboard_all_enabled_funds() -> Dict[str, Any]:
 
 
 def _compute_today_percent_for_fund(fund: Profile) -> Decimal:
-    """Snapshot-based day-over-day percent change for one fund."""
+    """Day dollar change as % of seed capital (fund.investment), not prior AUM."""
     latest_two = list(
         Snapshot.objects
         .filter(fund=fund)
@@ -147,11 +148,12 @@ def _compute_today_percent_for_fund(fund: Profile) -> Decimal:
 
     latest_total = (latest.cash_value or Decimal("0")) + (latest.holdings_value or Decimal("0"))
     previous_total = (previous.cash_value or Decimal("0")) + (previous.holdings_value or Decimal("0"))
+    investment = fund.investment or Decimal("0")
 
-    if previous_total <= 0:
+    if investment <= 0:
         return Decimal("0.0")
 
-    return ((latest_total - previous_total) / previous_total) * Decimal("100")
+    return ((latest_total - previous_total) / investment) * Decimal("100")
 
 
 def get_portfolio_dashboard_data(fund: FundArg) -> Dict[str, Any]:
